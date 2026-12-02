@@ -255,6 +255,7 @@ guides/howto_validate_profiles_scenarios
 guides/howto_behind_proxy
 guides/howto_use_custom_ssl_certs
 guides/howto_manage_private_git
+guides/howto_plugins_private_repository
 guides/howto_publish_http
 guides/howto_qgis_get_plugin_id
 guides/howto_schedule_deployment

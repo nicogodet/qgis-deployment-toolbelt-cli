@@ -106,7 +106,7 @@ You can also define (non-exhaustive list):
 - ✅ official repository
 - ✅ private repository accessible without authentication
 - ✅ plugin stored on a local or network file system without authentication
-- ❌ private plugin repository with authentication - to be funded
+- ✔️ private plugin repository with HTTP Basic authentication: [through a netrc file](../guides/howto_plugins_private_repository.md)
 
 ---> 📖 [Plugins Downloader](../jobs/plugins_downloader.md) and [Plugins Synchronizer](../jobs/plugins_synchronizer.md)
 

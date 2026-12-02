@@ -92,3 +92,7 @@ Here come a few examples on how to reference plugins in a profile:
 1. Parse profiles downloaded by QDT (not the installed)
 1. Create an unified list of used plugins
 1. Download, if not already existing, every plugin into the plugins subfolder with this structure: `plugins/{plugin-id}_{plugin-name-slufigied}_{plugin-version}.zip`
+
+### Private repository
+
+To download from a repository protected by HTTP Basic authentication, see [How to download plugins from a repository protected by HTTP Basic](../guides/howto_plugins_private_repository.md).
