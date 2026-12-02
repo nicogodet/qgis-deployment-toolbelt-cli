@@ -6,12 +6,29 @@
 # ########## Libraries #############
 # ##################################
 
+# standard library
+import re
+from typing import Literal, Self
+from urllib.parse import unquote, urlsplit
+
 # 3rd party
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from requests import PreparedRequest
 from requests.auth import AuthBase
 
 # package
 from qgis_deployment_toolbelt.utils.redaction import register_secret
+
+
+# #############################################################################
+# ########## Globals ###############
+# ##################################
+
+AuthType = Literal["basic", "bearer", "header"]
+LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
+DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
+FORBIDDEN_HEADERS: frozenset[str] = frozenset({"authorization", "host", "cookie"})
+HEADER_NAME_PATTERN = re.compile(r"[A-Za-z0-9-]+")
 
 
 # #############################################################################
@@ -47,3 +64,114 @@ class HeaderAuth(AuthBase):
         """Set the header on the prepared request."""
         r.headers[self.name] = self.value
         return r
+
+
+class AuthEntry(BaseModel):
+    """Authentication entry, bound to an URL prefix (scheme, host, port and path)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
+    url: str
+    type: AuthType
+    header: str | None = None
+    allow_insecure: bool = False
+
+    @model_validator(mode="after")
+    def _validate_entry(self) -> Self:
+        """Check the URL and the header, with one error per rule."""
+        try:
+            parts = urlsplit(self.url)
+            hostname = parts.hostname
+            parts.port  # noqa: B018 - raises ValueError on a malformed port
+        except ValueError as err:
+            raise ValueError(f"Entry '{self.id}': invalid url: {err}") from err
+        if parts.scheme.lower() not in DEFAULT_PORTS:
+            raise ValueError(f"Entry '{self.id}': url scheme must be http or https.")
+        if not hostname:
+            raise ValueError(f"Entry '{self.id}': url has no host.")
+        if parts.username is not None or parts.password is not None:
+            raise ValueError(f"Entry '{self.id}': url must not embed credentials.")
+        if parts.query or parts.fragment or "?" in self.url or "#" in self.url:
+            raise ValueError(
+                f"Entry '{self.id}': url must not have a query or a fragment."
+            )
+        if (
+            parts.scheme.lower() == "http"
+            and hostname.lower() not in LOOPBACK_HOSTS
+            and not self.allow_insecure
+        ):
+            raise ValueError(
+                f"Entry '{self.id}': http is only allowed for loopback hosts "
+                "or with allow_insecure."
+            )
+
+        if self.type == "header":
+            if not self.header:
+                raise ValueError(
+                    f"Entry '{self.id}': header is required for type header."
+                )
+            if not HEADER_NAME_PATTERN.fullmatch(self.header):
+                raise ValueError(
+                    f"Entry '{self.id}': header may only contain letters, digits and '-'."
+                )
+            if self.header.lower() in FORBIDDEN_HEADERS:
+                raise ValueError(
+                    f"Entry '{self.id}': header '{self.header}' is not allowed "
+                    "(use type bearer or basic for Authorization)."
+                )
+        elif self.header is not None:
+            raise ValueError(
+                f"Entry '{self.id}': header is only allowed for type header."
+            )
+        return self
+
+    @property
+    def env_prefix(self) -> str:
+        """Prefix of the environment variables holding the secret."""
+        return "QDT_AUTH_" + re.sub(r"[^A-Za-z0-9]", "_", self.id).upper()
+
+    @property
+    def _prefix_path(self) -> str:
+        """Path of the entry, normalized to end with a slash (empty path is '/')."""
+        path = urlsplit(self.url).path
+        return path if path.endswith("/") else path + "/"
+
+    @property
+    def match_length(self) -> int:
+        """Length of the normalized path, to pick the most specific entry."""
+        return len(self._prefix_path)
+
+    def matches(self, url: str) -> bool:
+        """Tell if the URL is under the entry prefix; never raises.
+
+        Scheme and host are compared case-insensitively (the host is the real one,
+        not the userinfo), ports after applying the scheme default. Paths are compared
+        case-sensitively, with no normalization of ``%xx`` sequences. An URL path with
+        a ``..`` segment, even percent-encoded, never matches.
+
+        Args:
+            url (str): URL about to be requested
+
+        Returns:
+            bool: True if the secret of this entry may be sent to the URL
+        """
+        try:
+            target = urlsplit(url)
+            entry = urlsplit(self.url)
+            scheme = target.scheme.lower()
+            host = target.hostname
+            if scheme != entry.scheme.lower() or not host:
+                return False
+            if host.lower() != (entry.hostname or "").lower():
+                return False
+            default = DEFAULT_PORTS.get(scheme)
+            if (target.port or default) != (entry.port or default):
+                return False
+            if any(unquote(seg) == ".." for seg in target.path.split("/")):
+                return False
+        except ValueError:
+            return False
+
+        prefix = self._prefix_path
+        return target.path.startswith(prefix) or target.path + "/" == prefix

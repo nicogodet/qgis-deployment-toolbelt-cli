@@ -8,10 +8,12 @@
 """
 
 # standard library
+import pytest
+from pydantic import ValidationError
 from requests import Request
 
 # project
-from qgis_deployment_toolbelt.utils.http_auth import HeaderAuth
+from qgis_deployment_toolbelt.utils.http_auth import AuthEntry, HeaderAuth
 from qgis_deployment_toolbelt.utils.redaction import redact_text
 
 
@@ -33,3 +35,85 @@ def test_header_auth_value_is_redacted():
     """Test that the value is registered as a secret on construction."""
     HeaderAuth("Authorization", "Bearer super-secret-token")
     assert redact_text("sent Bearer super-secret-token end") == "sent *** end"
+
+
+ENTRY = {
+    "id": "depot-isl",
+    "url": "https://sig.exemple.fr/qgis/plugins",
+    "type": "basic",
+}
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://sig.exemple.fr/qgis/plugins/a.1.0.zip", True),
+        ("https://SIG.exemple.fr:443/qgis/plugins/sub/a.zip?x=1", True),
+        ("https://sig.exemple.fr/qgis/plugins", True),
+        ("https://sig.exemple.fr/qgis/plugins-public/a.zip", False),
+        ("https://sig.exemple.fr/qgis/a.zip", False),
+        ("http://sig.exemple.fr/qgis/plugins/a.zip", False),
+        ("https://sig.exemple.fr:8443/qgis/plugins/a.zip", False),
+        ("https://sig.exemple.fr.evil.com/qgis/plugins/a.zip", False),
+        ("https://sig.exemple.fr@evil.com/qgis/plugins/a.zip", False),
+        ("https://sig.exemple.fr/qgis/plugins/../secret/a.zip", False),
+        ("https://sig.exemple.fr/qgis/plugins/%2E%2e/a.zip", False),
+        ("https://sig.exemple.fr:abc/qgis/plugins/a.zip", False),
+        ("not a url", False),
+    ],
+)
+def test_entry_matches(url, expected):
+    """Test the URL matching, including the hostile cases."""
+    assert AuthEntry(**ENTRY).matches(url) is expected
+
+
+def test_entry_matches_ipv6_loopback():
+    """Test that an IPv6 literal host is matched."""
+    entry = AuthEntry(**{**ENTRY, "url": "http://[::1]:8080/"})
+    assert entry.matches("http://[::1]:8080/a.zip") is True
+    assert entry.matches("http://[::1]:8081/a.zip") is False
+
+
+def test_entry_match_length():
+    """Test the length of the normalized path."""
+    assert AuthEntry(**ENTRY).match_length == len("/qgis/plugins/")
+    assert AuthEntry(**{**ENTRY, "url": "https://sig.exemple.fr"}).match_length == 1
+
+
+def test_env_prefix():
+    """Test the environment variable prefix."""
+    assert AuthEntry(**ENTRY).env_prefix == "QDT_AUTH_DEPOT_ISL"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {**ENTRY, "url": "ftp://sig.exemple.fr/"},
+        {**ENTRY, "url": "https://u:p@sig.exemple.fr/"},
+        {**ENTRY, "url": "https://sig.exemple.fr/?a=1"},
+        {**ENTRY, "url": "http://sig.exemple.fr/"},
+        {**ENTRY, "id": "1bad id"},
+        {**ENTRY, "type": "oauth2"},
+        {**ENTRY, "header": "X-Token"},  # header without type header
+        {**ENTRY, "type": "header"},  # missing header
+        {**ENTRY, "type": "header", "header": "Authorization"},
+        {**ENTRY, "unknown": 1},
+    ],
+)
+def test_entry_rejected(bad):
+    """Test that invalid entries are rejected."""
+    with pytest.raises(ValidationError):
+        AuthEntry(**bad)
+
+
+@pytest.mark.parametrize(
+    "ok",
+    [
+        {**ENTRY, "url": "http://localhost:8080/"},
+        {**ENTRY, "url": "http://sig.exemple.fr/", "allow_insecure": True},
+        {**ENTRY, "type": "header", "header": "DEPLOY-TOKEN"},
+    ],
+)
+def test_entry_accepted(ok):
+    """Test that valid entries are accepted."""
+    AuthEntry(**ok)
