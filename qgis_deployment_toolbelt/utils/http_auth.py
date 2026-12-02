@@ -15,6 +15,8 @@ from urllib.parse import unquote, urlsplit
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from requests import PreparedRequest
 from requests.auth import AuthBase
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 
 # package
 from qgis_deployment_toolbelt.utils.redaction import register_secret
@@ -29,6 +31,32 @@ LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
 FORBIDDEN_HEADERS: frozenset[str] = frozenset({"authorization", "host", "cookie"})
 HEADER_NAME_PATTERN = re.compile(r"[A-Za-z0-9-]+")
+
+
+# #############################################################################
+# ########## Functions #############
+# ##################################
+
+
+def _normalize_host(host: str | None) -> str:
+    """Lowercase a host and strip the IPv6 brackets."""
+    return (host or "").lower().strip("[]")
+
+
+def _is_safe_path(path: str) -> bool:
+    """Check that a path, at every stage of percent-decoding, cannot leave a prefix."""
+    current = path
+    for _ in range(4):
+        if any(c == "\\" or ord(c) < 0x20 or ord(c) == 0x7F for c in current):
+            return False
+        for segment in current.split("/"):
+            if segment.split(";", 1)[0].strip(" ") == "..":
+                return False
+        decoded = unquote(current)
+        if decoded == current:
+            return True
+        current = decoded
+    return False
 
 
 # #############################################################################
@@ -143,12 +171,19 @@ class AuthEntry(BaseModel):
         return len(self._prefix_path)
 
     def matches(self, url: str) -> bool:
-        """Tell if the URL is under the entry prefix; never raises.
+        """Tell if the URL is under the entry prefix; fails closed, never raises.
 
-        Scheme and host are compared case-insensitively (the host is the real one,
-        not the userinfo), ports after applying the scheme default. Paths are compared
-        case-sensitively, with no normalization of ``%xx`` sequences. An URL path with
-        a ``..`` segment, even percent-encoded, never matches.
+        Rules, any doubt returning False:
+
+        - ``url`` must be a ``str`` without backslash, whitespace or control character;
+        - ``urllib.parse.urlsplit`` and ``urllib3.util.parse_url`` (used by requests)
+          must agree on the host, otherwise the URL is ambiguous;
+        - scheme and host are compared case-insensitively, ports after applying the
+          scheme default; userinfo is ignored, only the real host counts;
+        - the path, raw and percent-decoded (up to 3 passes), must not contain a
+          backslash, a control character or a ``..`` segment (``;`` parameters and
+          spaces ignored);
+        - paths are compared case-sensitively, with no normalization of ``%xx``.
 
         Args:
             url (str): URL about to be requested
@@ -156,22 +191,29 @@ class AuthEntry(BaseModel):
         Returns:
             bool: True if the secret of this entry may be sent to the URL
         """
+        if not isinstance(url, str) or any(
+            c == "\\" or ord(c) < 0x21 or ord(c) == 0x7F for c in url
+        ):
+            return False
         try:
             target = urlsplit(url)
+            strict = parse_url(url)
             entry = urlsplit(self.url)
-            scheme = target.scheme.lower()
-            host = target.hostname
-            if scheme != entry.scheme.lower() or not host:
+            host = _normalize_host(target.hostname)
+            if not host or host != _normalize_host(strict.host):
                 return False
-            if host.lower() != (entry.hostname or "").lower():
+            scheme = target.scheme.lower()
+            if scheme != entry.scheme.lower():
+                return False
+            if host != _normalize_host(entry.hostname):
                 return False
             default = DEFAULT_PORTS.get(scheme)
             if (target.port or default) != (entry.port or default):
                 return False
-            if any(unquote(seg) == ".." for seg in target.path.split("/")):
-                return False
-        except ValueError:
+        except (ValueError, LocationParseError):
             return False
 
+        if not _is_safe_path(target.path):
+            return False
         prefix = self._prefix_path
         return target.path.startswith(prefix) or target.path + "/" == prefix

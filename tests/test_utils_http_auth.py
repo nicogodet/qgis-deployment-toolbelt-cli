@@ -7,7 +7,7 @@
     python -m pytest tests/test_utils_http_auth.py
 """
 
-# standard library
+# 3rd party
 import pytest
 from pydantic import ValidationError
 from requests import Request
@@ -97,6 +97,10 @@ def test_env_prefix():
         {**ENTRY, "header": "X-Token"},  # header without type header
         {**ENTRY, "type": "header"},  # missing header
         {**ENTRY, "type": "header", "header": "Authorization"},
+        {**ENTRY, "type": "header", "header": "authorization"},
+        {**ENTRY, "type": "header", "header": "Host"},
+        {**ENTRY, "type": "header", "header": "Cookie"},
+        {**ENTRY, "type": "header", "header": "X Token"},
         {**ENTRY, "unknown": 1},
     ],
 )
@@ -117,3 +121,47 @@ def test_entry_rejected(bad):
 def test_entry_accepted(ok):
     """Test that valid entries are accepted."""
     AuthEntry(**ok)
+
+
+P = "https://sig.exemple.fr"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.com\\@sig.exemple.fr/qgis/plugins/a",
+        f"{P}/qgis/plugins/x%2F..%2F..%2Fsecret",
+        f"{P}/qgis/plugins/x%5C..%5C..%5Csecret",
+        f"{P}/qgis/plugins/..;/secret",
+        f"{P}/qgis/plugins/..%3B/secret",
+        f"{P}/qgis/plugins/..%20/secret",
+        f"{P}/qgis/plugins/..%09/x",
+        f"{P}/qgis/plugins/..%00/x",
+        f"{P}/qgis/plugins/.%0A./x",
+        f"{P}/qgis/plugins/%252e%252e/secret",
+        f"{P}/qgis/plugins/a\tb.zip",
+        "https://sig.exe\tmple.fr/qgis/plugins/a.zip",
+        "https://sig.exemple.fr:443@evil.com/qgis/plugins/a.zip",
+        "https://sig.exemple.fr%40evil.com/qgis/plugins/a.zip",
+        None,
+        123,
+        b"https://sig.exemple.fr/qgis/plugins/a.zip",
+    ],
+)
+def test_entry_does_not_match_parser_tricks(url):
+    """Test that parser differentials and prefix escapes never match."""
+    assert AuthEntry(**ENTRY).matches(url) is False
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://bob:pw@sig.exemple.fr/qgis/plugins/a.zip",
+        f"{P}/qgis/plugins/my%20plugin.1.0.zip",
+        f"{P}/qgis/plugins/a..b/c.zip",
+        f"{P}/qgis/plugins/v1.0;rev=2/a.zip",
+    ],
+)
+def test_entry_matches_benign_urls(url):
+    """Test that legitimate unusual URLs still match."""
+    assert AuthEntry(**ENTRY).matches(url) is True
