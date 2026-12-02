@@ -7,19 +7,30 @@
 # ##################################
 
 # standard library
+import logging
+import os
 import re
+import threading
+from collections.abc import Iterable, Mapping
 from typing import Literal, Self
 from urllib.parse import unquote, urlsplit
 
 # 3rd party
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 from requests import PreparedRequest
-from requests.auth import AuthBase
+from requests.auth import AuthBase, HTTPBasicAuth
 from urllib3.exceptions import LocationParseError
 from urllib3.util import parse_url
 
 # package
 from qgis_deployment_toolbelt.utils.redaction import register_secret
+from qgis_deployment_toolbelt.utils.str2bool import str2bool
 
 
 # #############################################################################
@@ -31,6 +42,12 @@ LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
 FORBIDDEN_HEADERS: frozenset[str] = frozenset({"authorization", "host", "cookie"})
 HEADER_NAME_PATTERN = re.compile(r"[A-Za-z0-9-]+")
+ENV_URL_PATTERN = re.compile(r"^QDT_AUTH_(?P<id>.+)_URL$")
+
+logger = logging.getLogger(__name__)
+
+_registry: "AuthRegistry | None" = None
+_registry_lock = threading.Lock()
 
 
 # #############################################################################
@@ -217,3 +234,293 @@ class AuthEntry(BaseModel):
             return False
         prefix = self._prefix_path
         return target.path.startswith(prefix) or target.path + "/" == prefix
+
+
+class _UnsafeValueError(Exception):
+    """An environment variable holds a value that must not be sent."""
+
+
+class AuthRegistry:
+    """Authentication entries, and the credentials read from the environment."""
+
+    def __init__(self, entries: Iterable[AuthEntry] = ()) -> None:
+        """Store the entries; uniqueness is checked by `parse_auth_entries`.
+
+        Args:
+            entries (Iterable[AuthEntry], optional): entries to serve. Defaults to ().
+        """
+        self._entries: tuple[AuthEntry, ...] = tuple(entries)
+        self._reported: set[tuple[AuthEntry, str]] = set()
+        self._reported_lock = threading.Lock()
+
+    @property
+    def entries(self) -> tuple[AuthEntry, ...]:
+        """Entries of the registry."""
+        return self._entries
+
+    @property
+    def managed_headers(self) -> frozenset[str]:
+        """Lowercase names of the headers set by `header` entries."""
+        return frozenset(
+            entry.header.lower() for entry in self._entries if entry.type == "header"
+        )
+
+    def find_entry(self, url: str) -> AuthEntry | None:
+        """Find the entry with the longest prefix matching the URL.
+
+        Args:
+            url (str): URL about to be requested
+
+        Returns:
+            AuthEntry | None: best entry, None if no entry matches
+        """
+        matching = [entry for entry in self._entries if entry.matches(url)]
+        if not matching:
+            return None
+        return max(matching, key=lambda entry: entry.match_length)
+
+    def _report_once(self, entry: AuthEntry, variable: str) -> bool:
+        """Tell if a problem on this variable for this entry is reported for the first time."""
+        with self._reported_lock:
+            key = (entry, variable)
+            if key in self._reported:
+                return False
+            self._reported.add(key)
+            return True
+
+    def _read(self, entry: AuthEntry, environ: Mapping[str, str], suffix: str) -> str:
+        """Read a stripped value, "" if unset; never logs the value.
+
+        Raises:
+            _UnsafeValueError: the value holds a line break or a control character
+        """
+        variable = f"{entry.env_prefix}_{suffix}"
+        value = (environ.get(variable) or "").strip()
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+            if self._report_once(entry, variable):
+                logger.error(
+                    f"{variable} contains a line break or a control character: "
+                    "value ignored."
+                )
+            raise _UnsafeValueError(variable)
+        return value
+
+    def build_auth(
+        self, entry: AuthEntry, environ: Mapping[str, str] | None = None
+    ) -> AuthBase | None:
+        """Build the auth object of an entry from its environment variables.
+
+        Args:
+            entry (AuthEntry): matching entry
+            environ (Mapping[str, str] | None, optional): variables to read.
+                Defaults to os.environ.
+
+        Returns:
+            AuthBase | None: auth object, None if the secret is missing or unusable
+        """
+        environ = os.environ if environ is None else environ
+        suffix = "PASSWORD" if entry.type == "basic" else "TOKEN"
+        try:
+            secret = self._read(entry, environ, suffix)
+            username = (
+                self._read(entry, environ, "USERNAME") if entry.type == "basic" else ""
+            )
+        except _UnsafeValueError:
+            return None
+        if not secret:
+            variable = f"{entry.env_prefix}_{suffix}"
+            if self._report_once(entry, variable):
+                logger.warning(
+                    f"Authentication entry '{entry.id}' matches but {variable} "
+                    "is not set: request sent without credentials."
+                )
+            return None
+
+        register_secret(secret)
+        if entry.type == "basic":
+            return HTTPBasicAuth(username, secret)
+        if entry.type == "bearer":
+            return HeaderAuth("Authorization", f"Bearer {secret}")
+        return HeaderAuth(entry.header, secret)
+
+    def resolve(self, url: str) -> AuthBase | None:
+        """Find the entry for the URL and build its auth object.
+
+        Args:
+            url (str): URL about to be requested
+
+        Returns:
+            AuthBase | None: auth object, None if no entry matches or no secret
+        """
+        entry = self.find_entry(url)
+        if entry is None:
+            return None
+        return self.build_auth(entry)
+
+
+# #############################################################################
+# ########## Entries parsing #######
+# ##################################
+
+
+def _prefix_key(entry: AuthEntry) -> tuple[str, str, int, str]:
+    """Normalized (scheme, host, port, path) identifying the prefix of an entry."""
+    parts = urlsplit(entry.url)
+    scheme = parts.scheme.lower()
+    return (
+        scheme,
+        _normalize_host(parts.hostname),
+        parts.port or DEFAULT_PORTS[scheme],
+        entry._prefix_path,
+    )
+
+
+def _summarize_validation_error(err: ValidationError) -> str:
+    """Summarize a pydantic error without ever echoing the input values."""
+    messages = []
+    for details in err.errors(
+        include_url=False, include_context=False, include_input=False
+    ):
+        message = details["msg"].removeprefix("Value error, ")
+        location = ".".join(str(part) for part in details["loc"])
+        messages.append(f"{location}: {message}" if location else message)
+    return "; ".join(messages)
+
+
+def parse_auth_entries(raw: object) -> tuple[list[AuthEntry], list[str]]:
+    """Parse the `authentication` key of a scenario.
+
+    Args:
+        raw (object): value of the key
+
+    Returns:
+        tuple[list[AuthEntry], list[str]]: valid entries, and one readable error per
+            rejected entry
+    """
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], [f"'authentication' must be a list, not {type(raw).__name__}."]
+
+    entries: list[AuthEntry] = []
+    errors: list[str] = []
+    prefixes: dict[str, AuthEntry] = {}
+    urls: dict[tuple[str, str, int, str], AuthEntry] = {}
+    for index, item in enumerate(raw, start=1):
+        known_id = item.get("id") if isinstance(item, dict) else None
+        label = (
+            f"entry '{known_id}'" if isinstance(known_id, str) else f"entry #{index}"
+        )
+        if not isinstance(item, dict):
+            errors.append(f"{label}: must be a mapping, not {type(item).__name__}.")
+            continue
+        try:
+            entry = AuthEntry.model_validate(item)
+        except ValidationError as err:
+            errors.append(f"{label}: {_summarize_validation_error(err)}")
+            continue
+
+        if (other := prefixes.get(entry.env_prefix)) is not None:
+            errors.append(
+                f"{label}: same environment prefix {entry.env_prefix} "
+                f"as entry '{other.id}'."
+            )
+            continue
+        if (other := urls.get(_prefix_key(entry))) is not None:
+            errors.append(f"{label}: same URL prefix as entry '{other.id}'.")
+            continue
+        prefixes[entry.env_prefix] = entry
+        urls[_prefix_key(entry)] = entry
+        entries.append(entry)
+    return entries, errors
+
+
+def entries_from_environment(environ: Mapping[str, str]) -> list[AuthEntry]:
+    """Build entries from the QDT_AUTH_<ID>_URL variables and their siblings.
+
+    Args:
+        environ (Mapping[str, str]): variables to read
+
+    Returns:
+        list[AuthEntry]: valid entries; invalid ones are logged and ignored
+    """
+    entries: list[AuthEntry] = []
+    for name, value in environ.items():
+        match = ENV_URL_PATTERN.match(name)
+        if match is None:
+            continue
+        prefix = f"QDT_AUTH_{match.group('id')}"
+        data: dict[str, object] = {
+            "id": match.group("id").lower(),
+            "url": value.strip(),
+            "type": environ.get(f"{prefix}_TYPE", "basic").strip().lower(),
+        }
+        if header := environ.get(f"{prefix}_HEADER", "").strip():
+            data["header"] = header
+        if (raw_insecure := environ.get(f"{prefix}_ALLOW_INSECURE")) is not None:
+            allow_insecure = str2bool(raw_insecure.strip())
+            if allow_insecure is None:
+                logger.error(
+                    f"{prefix}_ALLOW_INSECURE is not a boolean: entry ignored."
+                )
+                continue
+            data["allow_insecure"] = allow_insecure
+        try:
+            entries.append(AuthEntry.model_validate(data))
+        except ValidationError as err:
+            logger.error(
+                f"Authentication entry from {name} ignored: "
+                f"{_summarize_validation_error(err)}"
+            )
+    return entries
+
+
+# #############################################################################
+# ########## Singleton #############
+# ##################################
+
+
+def get_auth_registry() -> AuthRegistry:
+    """Get the registry, built from the environment on first use."""
+    global _registry
+    with _registry_lock:
+        if _registry is None:
+            _registry = AuthRegistry(entries_from_environment(os.environ))
+        return _registry
+
+
+def configure_auth_registry(
+    scenario_entries: Iterable[AuthEntry] = (),
+) -> AuthRegistry:
+    """Rebuild the registry from the environment and the scenario entries.
+
+    On the same environment prefix, the scenario entry wins.
+
+    Args:
+        scenario_entries (Iterable[AuthEntry], optional): entries of the scenario.
+
+    Returns:
+        AuthRegistry: the new registry
+    """
+    global _registry
+    scenario = list(scenario_entries)
+    scenario_prefixes = {entry.env_prefix for entry in scenario}
+    merged: list[AuthEntry] = []
+    for entry in entries_from_environment(os.environ):
+        if entry.env_prefix in scenario_prefixes:
+            logger.warning(
+                f"Authentication entry '{entry.id}' from the environment is replaced "
+                "by the entry of the scenario with the same identifier."
+            )
+            continue
+        merged.append(entry)
+    with _registry_lock:
+        _registry = AuthRegistry([*merged, *scenario])
+        return _registry
+
+
+def reset_auth_registry() -> None:
+    """Forget the registry, for tests."""
+    global _registry
+    with _registry_lock:
+        _registry = None

@@ -11,9 +11,18 @@
 import pytest
 from pydantic import ValidationError
 from requests import Request
+from requests.auth import HTTPBasicAuth
 
 # project
-from qgis_deployment_toolbelt.utils.http_auth import AuthEntry, HeaderAuth
+from qgis_deployment_toolbelt.utils.http_auth import (
+    AuthEntry,
+    AuthRegistry,
+    HeaderAuth,
+    configure_auth_registry,
+    entries_from_environment,
+    get_auth_registry,
+    parse_auth_entries,
+)
 from qgis_deployment_toolbelt.utils.redaction import redact_text
 
 
@@ -165,3 +174,107 @@ def test_entry_does_not_match_parser_tricks(url):
 def test_entry_matches_benign_urls(url):
     """Test that legitimate unusual URLs still match."""
     assert AuthEntry(**ENTRY).matches(url) is True
+
+
+# #############################################################################
+# ########## Registry ##############
+# ##################################
+
+
+def test_longest_prefix_wins():
+    registry = AuthRegistry(
+        [
+            AuthEntry(id="host", url="https://h.tld/", type="bearer"),
+            AuthEntry(id="deep", url="https://h.tld/a/b/", type="bearer"),
+        ]
+    )
+    assert registry.find_entry("https://h.tld/a/b/c.zip").id == "deep"
+    assert registry.find_entry("https://h.tld/a/c.zip").id == "host"
+    assert registry.find_entry("https://other.tld/a/b/c.zip") is None
+
+
+def test_build_auth_per_type(monkeypatch):
+    monkeypatch.setenv("QDT_AUTH_B_USERNAME", "alice")
+    monkeypatch.setenv("QDT_AUTH_B_PASSWORD", "s3cret-pw")
+    monkeypatch.setenv("QDT_AUTH_T_TOKEN", "tok-12345")
+    registry = AuthRegistry(
+        [
+            AuthEntry(id="b", url="https://b.tld/", type="basic"),
+            AuthEntry(id="t", url="https://t.tld/", type="bearer"),
+            AuthEntry(
+                id="t", url="https://h.tld/", type="header", header="PRIVATE-TOKEN"
+            ),
+        ]
+    )
+    assert registry.resolve("https://b.tld/x") == HTTPBasicAuth("alice", "s3cret-pw")
+    assert registry.resolve("https://t.tld/x") == HeaderAuth(
+        "Authorization", "Bearer tok-12345"
+    )
+    assert registry.resolve("https://h.tld/x") == HeaderAuth(
+        "PRIVATE-TOKEN", "tok-12345"
+    )
+    assert registry.managed_headers == frozenset({"private-token"})
+    assert redact_text("tok-12345 s3cret-pw") == "*** ***"
+
+
+def test_missing_secret_warns_once(caplog):
+    registry = AuthRegistry([AuthEntry(id="x", url="https://x.tld/", type="bearer")])
+    assert registry.resolve("https://x.tld/a") is None
+    assert registry.resolve("https://x.tld/b") is None
+    assert caplog.text.count("QDT_AUTH_X_TOKEN is not set") == 1
+
+
+def test_basic_without_username_and_stripped_secret(monkeypatch):
+    monkeypatch.setenv("QDT_AUTH_AZ_PASSWORD", "  pat-12345678\n")
+    registry = AuthRegistry(
+        [AuthEntry(id="az", url="https://dev.azure.com/", type="basic")]
+    )
+    assert registry.resolve("https://dev.azure.com/x") == HTTPBasicAuth(
+        "", "pat-12345678"
+    )
+
+
+def test_secret_with_inner_newline_is_rejected(monkeypatch, caplog):
+    monkeypatch.setenv("QDT_AUTH_X_TOKEN", "tok-1234\nInjected: 1")
+    registry = AuthRegistry([AuthEntry(id="x", url="https://x.tld/", type="bearer")])
+    assert registry.resolve("https://x.tld/a") is None
+    assert "QDT_AUTH_X_TOKEN" in caplog.text and "tok-1234" not in caplog.text
+
+
+def test_entries_from_environment():
+    entries = entries_from_environment(
+        {
+            "QDT_AUTH_GITLAB_PAGES_URL": "https://plugins.pages.exemple.fr/",
+            "QDT_AUTH_GITLAB_PAGES_TYPE": "bearer",
+            "QDT_AUTH_BROKEN_URL": "ftp://nope/",
+            "QDT_AUTH_GITLAB_PAGES_TOKEN": "ignored-here",
+        }
+    )
+    assert [(e.id, e.type) for e in entries] == [("gitlab_pages", "bearer")]
+
+
+def test_parse_auth_entries_reports_errors():
+    entries, errors = parse_auth_entries(
+        [
+            {"id": "a", "url": "https://a.tld/", "type": "basic"},
+            {"id": "A", "url": "https://b.tld/", "type": "basic"},  # same env_prefix
+            {"id": "c", "url": "https://a.tld", "type": "bearer"},  # same prefix as a
+            {"id": "d", "url": "http://d.tld/", "type": "basic"},  # http refused
+        ]
+    )
+    assert [e.id for e in entries] == ["a"]
+    assert len(errors) == 3
+    assert parse_auth_entries("oops") == (
+        [],
+        ["'authentication' must be a list, not str."],
+    )
+    assert parse_auth_entries(None) == ([], [])
+
+
+def test_configure_registry_scenario_wins(monkeypatch):
+    monkeypatch.setenv("QDT_AUTH_A_URL", "https://env.tld/")
+    registry = configure_auth_registry(
+        [AuthEntry(id="a", url="https://scenario.tld/", type="basic")]
+    )
+    assert [e.url for e in registry.entries] == ["https://scenario.tld/"]
+    assert get_auth_registry() is registry

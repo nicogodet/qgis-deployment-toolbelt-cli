@@ -107,10 +107,12 @@ def restore_environment_variables():
 
 @pytest.fixture(autouse=True)
 def reset_network_state() -> Iterator[None]:
-    """Forget the secrets registered for log redaction after each test."""
+    """Forget the registered secrets and the authentication registry after each test."""
     yield
+    from qgis_deployment_toolbelt.utils.http_auth import reset_auth_registry
     from qgis_deployment_toolbelt.utils.redaction import clear_registered_secrets
 
+    reset_auth_registry()
     clear_registered_secrets()
 
 
