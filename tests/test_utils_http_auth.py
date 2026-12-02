@@ -7,17 +7,26 @@
     python -m pytest tests/test_utils_http_auth.py
 """
 
+# standard library
+import base64
+from collections.abc import Iterator
+from pathlib import Path
+
 # 3rd party
 import pytest
 from pydantic import ValidationError
+from pytest_httpserver import HTTPServer
 from requests import Request
 from requests.auth import HTTPBasicAuth
+from werkzeug import Request as WerkzeugRequest, Response as WerkzeugResponse
 
 # project
+from qgis_deployment_toolbelt.utils.file_downloader import get_http_session
 from qgis_deployment_toolbelt.utils.http_auth import (
     AuthEntry,
     AuthRegistry,
     HeaderAuth,
+    QdtAuth,
     configure_auth_registry,
     entries_from_environment,
     get_auth_registry,
@@ -302,3 +311,253 @@ def test_entries_from_environment_never_echoes_the_url(caplog):
     assert entries == []
     assert "glpat-SECRETPORT" not in caplog.text
     assert "QDT_AUTH_LEAK_URL" in caplog.text
+
+
+# ########## Session ###############
+# ##################################
+
+
+@pytest.fixture
+def servers() -> Iterator[tuple[HTTPServer, HTTPServer]]:
+    """Two servers on 127.0.0.1, on different ports, i.e. two different origins."""
+    first = HTTPServer(host="127.0.0.1")
+    second = HTTPServer(host="127.0.0.1")
+    first.start()
+    second.start()
+    yield first, second
+    first.stop()
+    second.stop()
+
+
+@pytest.fixture
+def no_netrc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point NETRC at a missing file, so that the developer netrc never interferes."""
+    monkeypatch.setenv("NETRC", str(tmp_path / "missing-netrc"))
+
+
+def _write_netrc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point NETRC at a file holding alice credentials for 127.0.0.1."""
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine 127.0.0.1 login alice password netrc-pw\n")
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+
+
+def _basic(user: str, password: str) -> str:
+    """Value of a Basic Authorization header."""
+    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+
+
+def _capture(server: HTTPServer, path: str) -> list[dict[str, str]]:
+    """Answer 200 on the path and record the received headers, names lowercased."""
+    received: list[dict[str, str]] = []
+
+    def handler(request: WerkzeugRequest) -> WerkzeugResponse:
+        received.append({k.lower(): v for k, v in request.headers.items()})
+        return WerkzeugResponse(b"PK")
+
+    server.expect_request(path).respond_with_handler(handler)
+    return received
+
+
+def _redirect(server: HTTPServer, path: str, location: str) -> None:
+    """Answer a 302 to the location on the path."""
+    server.expect_request(path).respond_with_response(
+        WerkzeugResponse(status=302, headers={"Location": location})
+    )
+
+
+def _get(url: str, headers: dict[str, str] | None = None) -> None:
+    """GET through a QDT session and check the final status."""
+    with get_http_session() as session:
+        response = session.get(url, headers=headers, timeout=10)
+    assert response.status_code == 200, response.text
+
+
+def _header_entry(entry_id: str, url: str) -> AuthEntry:
+    return AuthEntry(id=entry_id, url=url, type="header", header="PRIVATE-TOKEN")
+
+
+def _bearer_entry(entry_id: str, url: str) -> AuthEntry:
+    return AuthEntry(id=entry_id, url=url, type="bearer")
+
+
+def test_entry_header_is_sent(servers, monkeypatch, no_netrc):
+    first, _ = servers
+    configure_auth_registry([_header_entry("x", first.url_for("/priv/"))])
+    monkeypatch.setenv("QDT_AUTH_X_TOKEN", "glpat-1234")
+    received = _capture(first, "/priv/a.zip")
+    _get(first.url_for("/priv/a.zip"))
+    assert received[0]["private-token"] == "glpat-1234"
+    assert "authorization" not in received[0]
+
+
+def test_no_entry_no_credentials(servers, no_netrc):
+    first, _ = servers
+    configure_auth_registry([])
+    received = _capture(first, "/pub/a.zip")
+    _get(first.url_for("/pub/a.zip"))
+    assert len(received) == 1
+    assert "authorization" not in received[0]
+
+
+def test_netrc_fallback_still_works(servers, tmp_path, monkeypatch):
+    first, _ = servers
+    _write_netrc(tmp_path, monkeypatch)
+    configure_auth_registry([])
+    received = _capture(first, "/a.zip")
+    _get(first.url_for("/a.zip"))
+    assert received[0]["authorization"] == _basic("alice", "netrc-pw")
+
+
+def test_url_credentials_win_over_netrc(servers, tmp_path, monkeypatch):
+    first, _ = servers
+    _write_netrc(tmp_path, monkeypatch)
+    received = _capture(first, "/a.zip")
+    _get(f"http://bob:pw@127.0.0.1:{first.port}/a.zip")
+    assert received[0]["authorization"] == _basic("bob", "pw")
+
+
+def test_entry_wins_over_url_credentials_and_netrc(servers, tmp_path, monkeypatch):
+    first, _ = servers
+    _write_netrc(tmp_path, monkeypatch)
+    configure_auth_registry([_bearer_entry("x", first.url_for("/"))])
+    monkeypatch.setenv("QDT_AUTH_X_TOKEN", "entry-token")
+    received = _capture(first, "/a.zip")
+    _get(f"http://bob:pw@127.0.0.1:{first.port}/a.zip")
+    assert received[0]["authorization"] == "Bearer entry-token"
+
+
+def test_explicit_authorization_header_is_kept(servers, monkeypatch, no_netrc):
+    first, _ = servers
+    configure_auth_registry([_bearer_entry("x", first.url_for("/"))])
+    monkeypatch.setenv("QDT_AUTH_X_TOKEN", "entry-token")
+    received = _capture(first, "/a.zip")
+    _get(first.url_for("/a.zip"), headers={"Authorization": "Bearer explicit"})
+    assert received[0]["authorization"] == "Bearer explicit"
+
+
+def test_custom_header_dropped_on_cross_host_redirect(servers, monkeypatch, no_netrc):
+    first, second = servers
+    configure_auth_registry([_header_entry("x", first.url_for("/"))])
+    monkeypatch.setenv("QDT_AUTH_X_TOKEN", "glpat-1234")
+    _redirect(first, "/r", second.url_for("/final.zip"))
+    received = _capture(second, "/final.zip")
+    _get(first.url_for("/r"))
+    assert "private-token" not in received[0]
+    assert "authorization" not in received[0]
+
+
+def test_redirect_target_gets_its_own_entry(servers, monkeypatch, no_netrc):
+    first, second = servers
+    configure_auth_registry(
+        [
+            _header_entry("x", first.url_for("/")),
+            _bearer_entry("y", second.url_for("/")),
+        ]
+    )
+    monkeypatch.setenv("QDT_AUTH_X_TOKEN", "glpat-1234")
+    monkeypatch.setenv("QDT_AUTH_Y_TOKEN", "second-token")
+    _redirect(first, "/r", second.url_for("/final.zip"))
+    received = _capture(second, "/final.zip")
+    _get(first.url_for("/r"))
+    assert received[0]["authorization"] == "Bearer second-token"
+    assert "private-token" not in received[0]
+
+
+def test_same_host_redirect_keeps_header(servers, monkeypatch, no_netrc):
+    first, _ = servers
+    configure_auth_registry([_header_entry("x", first.url_for("/"))])
+    monkeypatch.setenv("QDT_AUTH_X_TOKEN", "glpat-1234")
+    _redirect(first, "/r", first.url_for("/final.zip"))
+    received = _capture(first, "/final.zip")
+    _get(first.url_for("/r"))
+    assert received[0]["private-token"] == "glpat-1234"
+
+
+def test_same_host_redirect_to_other_entry(servers, monkeypatch, no_netrc):
+    first, _ = servers
+    configure_auth_registry(
+        [
+            _bearer_entry("a", first.url_for("/a/")),
+            _bearer_entry("b", first.url_for("/b/")),
+        ]
+    )
+    monkeypatch.setenv("QDT_AUTH_A_TOKEN", "token-of-a")
+    monkeypatch.setenv("QDT_AUTH_B_TOKEN", "token-of-b")
+    _redirect(first, "/a/r", first.url_for("/b/x.zip"))
+    received = _capture(first, "/b/x.zip")
+    _get(first.url_for("/a/r"))
+    assert received[0]["authorization"] == "Bearer token-of-b"
+
+
+def test_same_host_redirect_leaving_prefix(servers, monkeypatch, no_netrc):
+    first, _ = servers
+    configure_auth_registry([_header_entry("x", first.url_for("/priv/"))])
+    monkeypatch.setenv("QDT_AUTH_X_TOKEN", "glpat-1234")
+    _redirect(first, "/priv/r", first.url_for("/pub/x.zip"))
+    received = _capture(first, "/pub/x.zip")
+    _get(first.url_for("/priv/r"))
+    assert "private-token" not in received[0]
+
+
+def test_same_host_redirect_keeps_caller_authorization(servers, tmp_path, monkeypatch):
+    first, _ = servers
+    _write_netrc(tmp_path, monkeypatch)
+    configure_auth_registry([])
+    _redirect(first, "/r", first.url_for("/final.zip"))
+    received = _capture(first, "/final.zip")
+    _get(first.url_for("/r"), headers={"Authorization": "Bearer explicit"})
+    assert received[0]["authorization"] == "Bearer explicit"
+
+
+def test_url_token_without_username(servers, no_netrc):
+    first, _ = servers
+    received = _capture(first, "/a.zip")
+    _get(f"http://:pat12345@127.0.0.1:{first.port}/a.zip")
+    assert received[0]["authorization"] == _basic("", "pat12345")
+
+
+def test_same_host_two_hops_leaving_prefix(servers, monkeypatch, no_netrc):
+    """Test that the record of the headers set by QDT survives an intermediate hop."""
+    first, _ = servers
+    configure_auth_registry([_header_entry("x", first.url_for("/priv/"))])
+    monkeypatch.setenv("QDT_AUTH_X_TOKEN", "glpat-1234")
+    _redirect(first, "/priv/r1", first.url_for("/priv/r2"))
+    _redirect(first, "/priv/r2", first.url_for("/pub/x.zip"))
+    received = _capture(first, "/pub/x.zip")
+    _get(first.url_for("/priv/r1"))
+    assert "private-token" not in received[0]
+
+
+def test_same_host_two_hops_to_other_entry(servers, monkeypatch, no_netrc):
+    """Test that a bearer set by QDT is not mistaken for a caller one after a hop."""
+    first, _ = servers
+    configure_auth_registry(
+        [
+            _bearer_entry("a", first.url_for("/a/")),
+            _bearer_entry("b", first.url_for("/b/")),
+        ]
+    )
+    monkeypatch.setenv("QDT_AUTH_A_TOKEN", "token-of-a")
+    monkeypatch.setenv("QDT_AUTH_B_TOKEN", "token-of-b")
+    _redirect(first, "/a/r1", first.url_for("/a/r2"))
+    _redirect(first, "/a/r2", first.url_for("/b/x.zip"))
+    received = _capture(first, "/b/x.zip")
+    _get(first.url_for("/a/r1"))
+    assert received[0]["authorization"] == "Bearer token-of-b"
+
+
+def test_qdt_auth_records_the_headers_it_sets(monkeypatch, no_netrc):
+    configure_auth_registry([_header_entry("x", "https://h.tld/")])
+    monkeypatch.setenv("QDT_AUTH_X_TOKEN", "glpat-1234")
+    request = Request("GET", "https://h.tld/a.zip", auth=QdtAuth()).prepare()
+    assert request._qdt_auth_headers == frozenset({"private-token"})
+    request = Request(
+        "GET",
+        "https://h.tld/a.zip",
+        headers={"Authorization": "Bearer explicit"},
+        auth=QdtAuth(),
+    ).prepare()
+    assert request._qdt_auth_headers == frozenset()
+    assert "PRIVATE-TOKEN" not in request.headers

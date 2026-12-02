@@ -23,8 +23,9 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from requests import PreparedRequest
+from requests import PreparedRequest, Response, Session
 from requests.auth import AuthBase, HTTPBasicAuth
+from requests.utils import get_auth_from_url, get_netrc_auth
 from urllib3.exceptions import LocationParseError
 from urllib3.util import parse_url
 
@@ -527,3 +528,95 @@ def reset_auth_registry() -> None:
     global _registry
     with _registry_lock:
         _registry = None
+
+
+# #############################################################################
+# ########## Session ###############
+# ##################################
+
+
+class QdtAuth(AuthBase):
+    """Pick the credentials of a request, and record the headers it sets.
+
+    Resolution order: an Authorization header already set by the caller, then the
+    matching authentication entry, then the credentials embedded in the URL, then
+    netrc. Setting ``session.auth`` disables the implicit netrc lookup of requests,
+    so netrc is read here, whatever the value of ``session.trust_env``.
+
+    The lowercase names of the headers set are stored on the request in
+    ``_qdt_auth_headers``, for `QdtSession.rebuild_auth`.
+    """
+
+    def __call__(self, r: PreparedRequest) -> PreparedRequest:
+        """Apply the first credentials found to the prepared request."""
+        if "Authorization" in r.headers:
+            r._qdt_auth_headers = frozenset()
+            return r
+
+        auth = get_auth_registry().resolve(r.url)
+        if auth is None:
+            username, password = get_auth_from_url(r.url)
+            if username or password:
+                auth = HTTPBasicAuth(username, password)
+            elif (netrc_auth := get_netrc_auth(r.url)) is not None:
+                auth = HTTPBasicAuth(*netrc_auth)
+        if auth is None:
+            r._qdt_auth_headers = frozenset()
+            return r
+
+        # compare before/after: works for any auth object, whatever header it sets
+        before = {name.lower(): value for name, value in r.headers.items()}
+        r = auth(r)
+        r._qdt_auth_headers = frozenset(
+            name.lower()
+            for name, value in r.headers.items()
+            if before.get(name.lower()) != value
+        )
+        return r
+
+
+class QdtSession(Session):
+    """Session which never carries a credential to a URL it was not meant for."""
+
+    def rebuild_auth(
+        self, prepared_request: PreparedRequest, response: Response
+    ) -> None:
+        """Strip and re-resolve the credentials of a redirected request.
+
+        Replaces the requests implementation, which re-applies netrc on every hop
+        and so overrides an Authorization header set by the caller.
+
+        Args:
+            prepared_request (PreparedRequest): request to the redirect target
+            response (Response): redirect response, with the previous request
+        """
+        headers = prepared_request.headers
+        old_url = response.request.url
+        new_url = prepared_request.url
+        # PreparedRequest.copy() drops the record: read it on the previous request
+        qdt_headers: frozenset[str] = getattr(
+            response.request, "_qdt_auth_headers", frozenset()
+        )
+
+        if self.should_strip_auth(old_url, new_url):
+            stripped = {
+                "authorization",
+                *get_auth_registry().managed_headers,
+                *qdt_headers,
+            }
+            for name in [name for name in headers if name.lower() in stripped]:
+                del headers[name]
+            QdtAuth()(prepared_request)
+            return
+
+        registry = get_auth_registry()
+        if qdt_headers and registry.find_entry(old_url) != registry.find_entry(new_url):
+            for name in [name for name in headers if name.lower() in qdt_headers]:
+                del headers[name]
+            QdtAuth()(prepared_request)
+        elif not qdt_headers and "Authorization" not in headers:
+            QdtAuth()(prepared_request)
+        else:
+            # kept as is: carry the record over, or the next hop would take the
+            # headers set by QDT for headers set by the caller
+            prepared_request._qdt_auth_headers = qdt_headers

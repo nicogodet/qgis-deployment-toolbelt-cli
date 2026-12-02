@@ -21,6 +21,7 @@ from unittest.mock import patch
 import pytest
 from pytest_httpserver import HTTPServer
 from requests import exceptions as requests_exceptions
+from werkzeug import Response
 
 # project
 from qgis_deployment_toolbelt.utils.file_downloader import (
@@ -28,6 +29,7 @@ from qgis_deployment_toolbelt.utils.file_downloader import (
     download_remote_file_to_local,
     get_http_session,
 )
+from qgis_deployment_toolbelt.utils.http_auth import QdtAuth, QdtSession
 
 
 # ############################################################################
@@ -54,6 +56,8 @@ class TestUtilsFileDownloader(unittest.TestCase):
             http_session = get_http_session(user_agent="qdt-test/0.0.0")
 
         with http_session:
+            self.assertIsInstance(http_session, QdtSession)
+            self.assertIsInstance(http_session.auth, QdtAuth)
             self.assertEqual(http_session.headers["User-Agent"], "qdt-test/0.0.0")
             self.assertTrue(http_session.verify)
             self.assertNotIsInstance(
@@ -209,6 +213,32 @@ def test_authorization_wins_over_netrc(
         authorization="Bearer fake-token",
     )
     assert not httpserver.oneshot_handlers
+
+
+def test_authorization_survives_same_host_redirect_with_netrc(
+    httpserver: HTTPServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Test that a netrc entry does not override the authorization on a redirect."""
+    netrc = tmp_path / "netrc"
+    netrc.write_text(
+        "machine localhost login alice password s3cret\n"
+        "machine 127.0.0.1 login alice password s3cret\n"
+    )
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+    httpserver.expect_oneshot_request("/r").respond_with_response(
+        Response(status=302, headers={"Location": httpserver.url_for("/plugin.zip")})
+    )
+    httpserver.expect_oneshot_request(
+        "/plugin.zip", headers={"Authorization": "Bearer fake-token"}
+    ).respond_with_data(b"PK")
+    download_remote_file_to_local(
+        remote_url_to_download=httpserver.url_for("/r"),
+        local_file_path=tmp_path / "plugin.zip",
+        authorization="Bearer fake-token",
+    )
+    assert not httpserver.oneshot_handlers
+    assert (tmp_path / "plugin.zip").read_bytes() == b"PK"
 
 
 # ############################################################################

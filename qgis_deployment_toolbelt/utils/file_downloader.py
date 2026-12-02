@@ -24,7 +24,7 @@ from urllib3.exceptions import InsecureRequestWarning
 from qgis_deployment_toolbelt.__about__ import __title_clean__, __version__
 from qgis_deployment_toolbelt.constants import HTTP_ERROR_BODY_MAX_LOGGED_BYTES
 from qgis_deployment_toolbelt.utils.formatters import convert_octets
-from qgis_deployment_toolbelt.utils.http_auth import HeaderAuth
+from qgis_deployment_toolbelt.utils.http_auth import HeaderAuth, QdtAuth, QdtSession
 from qgis_deployment_toolbelt.utils.proxies import get_proxy_settings
 from qgis_deployment_toolbelt.utils.str2bool import str2bool
 from qgis_deployment_toolbelt.utils.trash_or_delete import move_files_to_trash_or_delete
@@ -80,8 +80,8 @@ class TruststoreAdapter(HTTPAdapter):
 
 
 def get_http_session(user_agent: str = f"{__title_clean__}/{__version__}") -> Session:
-    """Build a requests session honoring QDT network settings (SSL verification and
-        certificates stores).
+    """Build a requests session honoring QDT network settings (SSL verification,
+        certificates stores and authentication).
 
     Proxies are not set at the session level since they depend on the requested URL.
 
@@ -92,7 +92,8 @@ def get_http_session(user_agent: str = f"{__title_clean__}/{__version__}") -> Se
     Returns:
         Session: configured session. Use it as a context manager to close it.
     """
-    session = Session()
+    session = QdtSession()
+    session.auth = QdtAuth()
     session.headers.update({"User-Agent": user_agent})
     session.verify = str2bool(getenv("QDT_SSL_VERIFY", True))
 
@@ -131,8 +132,7 @@ def download_remote_file_to_local(
             Defaults to True.
         authorization (str | None, optional): value of the Authorization header. It \
             is passed through an auth handler so that a matching netrc entry does not \
-            override it. Known limit: on a redirect, requests applies netrc again and \
-            may still override it. Defaults to None.
+            override it. Defaults to None.
 
     Returns:
         Path: path to the local file (should be the same as local_file_path)
