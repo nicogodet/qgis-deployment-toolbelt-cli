@@ -46,10 +46,22 @@ chmod 600 ~/.netrc
 
 ### Using a custom file location
 
-Only for the QDT command scope, with a file stored elsewhere:
+With a file stored elsewhere, on Linux or macOS, for the QDT command only:
+
+```sh
+NETRC=~/qdt_netrc qdt -vvv
+```
+
+On Windows PowerShell, the variable is set for the current session: it stays set for every later command in that window and takes precedence over `~/_netrc` for any tool reading netrc.
 
 ```powershell
 $env:NETRC="$env:USERPROFILE\qdt_netrc"; qdt -vvv
+```
+
+To undo it:
+
+```powershell
+Remove-Item Env:NETRC
 ```
 
 ## Limitations
