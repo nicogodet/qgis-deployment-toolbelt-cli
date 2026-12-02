@@ -278,3 +278,27 @@ def test_configure_registry_scenario_wins(monkeypatch):
     )
     assert [e.url for e in registry.entries] == ["https://scenario.tld/"]
     assert get_auth_registry() is registry
+
+
+@pytest.mark.parametrize(
+    ("url", "secret"),
+    [
+        ("https://oauth2:glpat-SECRETPORT/", "glpat-SECRETPORT"),
+        ("https://u:pa＃ssSECRETNFKC@h.tld/", "SECRETNFKC"),
+        ("https://bob:hunter2secret@h.tld/", "hunter2secret"),
+    ],
+)
+def test_parse_auth_entries_never_echoes_the_url(url, secret):
+    entries, errors = parse_auth_entries([{"id": "leak", "url": url, "type": "basic"}])
+    assert entries == []
+    assert len(errors) == 1
+    assert secret not in errors[0]
+
+
+def test_entries_from_environment_never_echoes_the_url(caplog):
+    entries = entries_from_environment(
+        {"QDT_AUTH_LEAK_URL": "https://oauth2:glpat-SECRETPORT/"}
+    )
+    assert entries == []
+    assert "glpat-SECRETPORT" not in caplog.text
+    assert "QDT_AUTH_LEAK_URL" in caplog.text

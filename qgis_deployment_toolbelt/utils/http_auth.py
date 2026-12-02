@@ -129,8 +129,11 @@ class AuthEntry(BaseModel):
             parts = urlsplit(self.url)
             hostname = parts.hostname
             parts.port  # noqa: B018 - raises ValueError on a malformed port
-        except ValueError as err:
-            raise ValueError(f"Entry '{self.id}': invalid url: {err}") from err
+        except ValueError:
+            # never forward the error text: it quotes parts of the url
+            raise ValueError(
+                f"Entry '{self.id}': invalid url (malformed host or port)."
+            ) from None
         if parts.scheme.lower() not in DEFAULT_PORTS:
             raise ValueError(f"Entry '{self.id}': url scheme must be http or https.")
         if not hostname:
