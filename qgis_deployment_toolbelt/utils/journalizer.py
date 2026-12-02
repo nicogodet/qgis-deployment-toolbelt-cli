@@ -31,6 +31,7 @@ from qgis_deployment_toolbelt.__about__ import __title__, __version__
 from qgis_deployment_toolbelt.constants import get_qdt_logs_folder
 from qgis_deployment_toolbelt.utils.frozen_app import is_running_pyinstaller
 from qgis_deployment_toolbelt.utils.proxies import get_proxy_settings
+from qgis_deployment_toolbelt.utils.redaction import RedactingFormatter
 from qgis_deployment_toolbelt.utils.str2bool import str2bool
 
 
@@ -40,6 +41,11 @@ from qgis_deployment_toolbelt.utils.str2bool import str2bool
 
 # logs
 logger = logging.getLogger(__name__)
+
+LOG_FORMAT = (
+    "%(asctime)s||%(levelname)s||%(module)s||%(funcName)s||%(lineno)d||%(message)s"
+)
+LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 # ############################################################################
 # ########## FUNCTIONS ###########
@@ -78,13 +84,13 @@ def configure_logger(
     # set console handler
     log_console_handler = logging.StreamHandler()
     log_console_handler.setLevel(verbosity)
+    log_formatter = RedactingFormatter(fmt=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
+    log_console_handler.setFormatter(log_formatter)
 
     # set log file
     if not logfile:
         logging.basicConfig(
             level=verbosity,
-            format="%(asctime)s||%(levelname)s||%(module)s||%(funcName)s||%(lineno)d||%(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
             handlers=[log_console_handler],
         )
 
@@ -108,14 +114,14 @@ def configure_logger(
             mode="a",
         )
 
+        log_file_handler.setFormatter(log_formatter)
+
         # force new file by execution
         if logs_filepath.is_file():
             log_file_handler.doRollover()
 
         logging.basicConfig(
             level=verbosity,
-            format="%(asctime)s||%(levelname)s||%(module)s||%(funcName)s||%(lineno)d||%(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
             handlers=[log_console_handler, log_file_handler],
         )
 

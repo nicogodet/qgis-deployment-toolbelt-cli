@@ -16,6 +16,7 @@ import sys
 
 # project
 from qgis_deployment_toolbelt.utils.journalizer import get_logger_filepath
+from qgis_deployment_toolbelt.utils.redaction import redact_text
 
 
 # #############################################################################
@@ -56,7 +57,7 @@ def exit_cli_error(
         else:
             message = getattr(message, "message", repr(message))
     if abort:
-        sys.exit(message)
+        sys.exit(redact_text(str(message)))
 
 
 def exit_cli_normal(message: str | Exception, abort: bool = True):

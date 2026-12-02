@@ -13,6 +13,10 @@ Usage from the repo root folder:
 # standard library
 import unittest
 
+# 3rd party
+import pytest
+from requests.exceptions import HTTPError
+
 # project
 from qgis_deployment_toolbelt.utils.bouncer import (
     exit_cli_error,
@@ -87,6 +91,13 @@ class TestUtilsBouncer(unittest.TestCase):
         self.assertEqual(exception.code, 0)
 
         self.assertIsNone(exit_cli_success(error_message, abort=False))
+
+
+def test_exit_cli_error_redacts_message():
+    with pytest.raises(SystemExit) as excinfo:
+        exit_cli_error(HTTPError("404 for url: https://bob:pw123@h/c.zip"))
+    assert "pw123" not in str(excinfo.value.code)
+    assert "https://bob:***@h/c.zip" in str(excinfo.value.code)
 
 
 # ############################################################################

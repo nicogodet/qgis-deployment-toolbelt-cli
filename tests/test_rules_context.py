@@ -71,6 +71,18 @@ class TestQdtRulesContext(unittest.TestCase):
         self.assertEqual(rules_context.unavailable_facts, set())
 
 
+def test_to_json_redacts_env_but_not_to_dict(monkeypatch):
+    monkeypatch.setenv("QDT_PROXY_HTTP", "http://u:p4ss@proxy:3128")
+    assert (
+        json.loads(QdtRulesContext().to_json())["env"]["QDT_PROXY_HTTP"]
+        == "http://u:***@proxy:3128"
+    )
+    assert (
+        QdtRulesContext().to_dict()["env"]["QDT_PROXY_HTTP"]
+        == "http://u:p4ss@proxy:3128"
+    )
+
+
 # ############################################################################
 # ####### Stand-alone run ########
 # ################################

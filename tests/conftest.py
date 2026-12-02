@@ -105,6 +105,15 @@ def restore_environment_variables():
             os.environ[name] = value
 
 
+@pytest.fixture(autouse=True)
+def reset_network_state() -> Iterator[None]:
+    """Forget the secrets registered for log redaction after each test."""
+    yield
+    from qgis_deployment_toolbelt.utils.redaction import clear_registered_secrets
+
+    clear_registered_secrets()
+
+
 # #############################################################################
 # ########## Fake QGIS plugins repository ################
 # ########################################################

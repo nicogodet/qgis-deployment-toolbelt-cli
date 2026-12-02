@@ -28,6 +28,7 @@ from qgis_deployment_toolbelt.scenarios import ScenarioReader
 from qgis_deployment_toolbelt.utils.bouncer import exit_cli_error, exit_cli_success
 from qgis_deployment_toolbelt.utils.check_path import check_path
 from qgis_deployment_toolbelt.utils.file_downloader import download_remote_file_to_local
+from qgis_deployment_toolbelt.utils.redaction import REDACTED
 from qgis_deployment_toolbelt.utils.str2bool import str2bool
 from qgis_deployment_toolbelt.utils.url_helpers import filename_from_url
 
@@ -38,10 +39,19 @@ from qgis_deployment_toolbelt.utils.url_helpers import filename_from_url
 
 logger = logging.getLogger(__name__)
 
+SENSITIVE_SETTING_NAME_PARTS = ("TOKEN", "PASSWORD", "SECRET", "KEY")
+
 
 # ############################################################################
 # ########## FUNCTIONS ###########
 # ################################
+
+
+def _loggable_setting_value(name: str, value: object) -> str:
+    """Return the value of a scenario setting as it can safely be logged."""
+    if any(part in str(name).upper() for part in SENSITIVE_SETTING_NAME_PARTS):
+        return REDACTED
+    return str(value)
 
 
 def get_remote_scenario_from_url(remote_url: str) -> Path:
@@ -166,7 +176,8 @@ def run(args: argparse.Namespace):
         for envvar_name, envvar_value in scenario.settings.items():
             if envvar_value is not None:
                 logger.debug(
-                    f"Setting environment variable QDT_{envvar_name} = {envvar_value}."
+                    f"Setting environment variable QDT_{envvar_name} = "
+                    f"{_loggable_setting_value(envvar_name, envvar_value)}."
                 )
                 if isinstance(envvar_name, str) and envvar_name.startswith("QDT_"):
                     logger.warning(

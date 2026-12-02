@@ -15,6 +15,7 @@ Author: Julien Moura (https://github.com/guts)
 import json
 import logging
 import platform
+from collections.abc import Mapping
 from datetime import date
 from getpass import getuser
 from os import _Environ, environ
@@ -26,6 +27,7 @@ from qgis_deployment_toolbelt.utils.os_windows import (
     ExtendedNameFormat,
     get_current_user_extended_data,
 )
+from qgis_deployment_toolbelt.utils.redaction import redact_text
 
 # package
 from qgis_deployment_toolbelt.utils.user_groups import (
@@ -216,5 +218,12 @@ class QdtRulesContext:
                     wf.write(rules_context.to_json(indent=4, sort_keys=True))
         """
         obj_as_dict = self.to_dict()
+
+        # the context is exported for humans: hide credentials, but only in the copy
+        if isinstance(obj_as_dict.get("env"), Mapping):
+            obj_as_dict["env"] = {
+                name: redact_text(value) if isinstance(value, str) else value
+                for name, value in obj_as_dict["env"].items()
+            }
 
         return json.dumps(obj_as_dict, **kwargs)
