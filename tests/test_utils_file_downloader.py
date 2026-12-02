@@ -190,6 +190,27 @@ def test_download_file_raise_http_error(
     assert not target_path.exists()
 
 
+def test_authorization_wins_over_netrc(
+    httpserver: HTTPServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Test that an explicit authorization is not overridden by a netrc entry."""
+    netrc = tmp_path / "netrc"
+    netrc.write_text(
+        "machine localhost login alice password s3cret\nmachine 127.0.0.1 login alice password s3cret\n"
+    )
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+    httpserver.expect_oneshot_request(
+        "/plugin.zip", headers={"Authorization": "Bearer fake-token"}
+    ).respond_with_data(b"PK")
+    download_remote_file_to_local(
+        remote_url_to_download=httpserver.url_for("/plugin.zip"),
+        local_file_path=tmp_path / "plugin.zip",
+        authorization="Bearer fake-token",
+    )
+    assert not httpserver.oneshot_handlers
+
+
 # ############################################################################
 # ####### Stand-alone run ########
 # ################################

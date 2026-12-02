@@ -24,6 +24,7 @@ from urllib3.exceptions import InsecureRequestWarning
 from qgis_deployment_toolbelt.__about__ import __title_clean__, __version__
 from qgis_deployment_toolbelt.constants import HTTP_ERROR_BODY_MAX_LOGGED_BYTES
 from qgis_deployment_toolbelt.utils.formatters import convert_octets
+from qgis_deployment_toolbelt.utils.http_auth import HeaderAuth
 from qgis_deployment_toolbelt.utils.proxies import get_proxy_settings
 from qgis_deployment_toolbelt.utils.str2bool import str2bool
 from qgis_deployment_toolbelt.utils.trash_or_delete import move_files_to_trash_or_delete
@@ -128,6 +129,10 @@ def download_remote_file_to_local(
             Defaults to (800, 800).
         use_stream (bool, optional): Option to enable/disable streaming download. \
             Defaults to True.
+        authorization (str | None, optional): value of the Authorization header. It \
+            is passed through an auth handler so that a matching netrc entry does not \
+            override it. Known limit: on a redirect, requests applies netrc again and \
+            may still override it. Defaults to None.
 
     Returns:
         Path: path to the local file (should be the same as local_file_path)
@@ -144,8 +149,6 @@ def download_remote_file_to_local(
     headers = {}
     if content_type:
         headers["Accept"] = content_type
-    if authorization:
-        headers["Authorization"] = authorization
 
     try:
         with get_http_session(user_agent=user_agent) as dl_session:
@@ -169,6 +172,9 @@ def download_remote_file_to_local(
                 params=params,
                 stream=use_stream,
                 timeout=timeout,
+                auth=HeaderAuth("Authorization", authorization)
+                if authorization
+                else None,
             ) as req:
                 req.raise_for_status()
                 if use_stream:
