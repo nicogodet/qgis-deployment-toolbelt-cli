@@ -116,7 +116,7 @@ def _log_authentication_hint(url: str, status_code: int) -> None:
     Only the entry identifier, type and environment prefix are logged, never a secret.
 
     Args:
-        url: requested URL
+        url: URL of the failed response (the last one, after any redirect)
         status_code: HTTP status of the failed response
     """
     if (entry := get_auth_registry().find_entry(url)) is not None:
@@ -237,7 +237,7 @@ def download_remote_file_to_local(
                 f"{ {k: v for k, v in response.headers.items() if k.lower() != 'set-cookie'} }"
             )
             if response.status_code in (401, 403, 404):
-                _log_authentication_hint(remote_url_to_download, response.status_code)
+                _log_authentication_hint(response.url, response.status_code)
 
         raise
     except requests_exceptions.SSLError as error:

@@ -23,13 +23,12 @@ from pytest_httpserver import HTTPServer
 from requests import exceptions as requests_exceptions
 from werkzeug import Response
 
+# project
 from qgis_deployment_toolbelt.utils.file_downloader import (
     TruststoreAdapter,
     download_remote_file_to_local,
     get_http_session,
 )
-
-# project
 from qgis_deployment_toolbelt.utils.http_auth import (
     AuthEntry,
     QdtAuth,
@@ -253,6 +252,8 @@ def test_authorization_survives_same_host_redirect_with_netrc(
         (404, True, "Authentication entry 'depot' (bearer) applies"),
         (401, True, "Authentication entry 'depot' (bearer) applies"),
         (401, False, "No authentication entry matches this URL"),
+        (403, True, "Authentication entry 'depot' (bearer) applies"),
+        (403, False, "No authentication entry matches this URL"),
         (404, False, None),
     ],
 )
@@ -296,6 +297,51 @@ def test_http_error_authentication_hint(
         assert expected in caplog.text
         if with_entry:
             assert "QDT_AUTH_DEPOT_*" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("entry_path", "start", "target", "status", "applies"),
+    [
+        ("/priv/", "/priv/r", "/pub/x.zip", 403, False),
+        ("/priv/", "/pub/r", "/priv/x.zip", 401, True),
+    ],
+)
+def test_authentication_hint_follows_redirect(
+    httpserver: HTTPServer,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    entry_path: str,
+    start: str,
+    target: str,
+    status: int,
+    applies: bool,
+):
+    """Test the hint relates to the URL that answered, not to the requested one."""
+    monkeypatch.setenv("NETRC", str(tmp_path / "none"))
+    base_url = f"http://127.0.0.1:{httpserver.port}"
+    configure_auth_registry(
+        [AuthEntry(id="depot", url=f"{base_url}{entry_path}", type="bearer")]
+    )
+    httpserver.expect_oneshot_request(start).respond_with_response(
+        Response(status=302, headers={"Location": f"{base_url}{target}"})
+    )
+    httpserver.expect_oneshot_request(target).respond_with_data("denied", status=status)
+
+    with pytest.raises(requests_exceptions.HTTPError):
+        download_remote_file_to_local(
+            remote_url_to_download=f"{base_url}{start}",
+            local_file_path=tmp_path / "x.zip",
+        )
+
+    applies_hint = "Authentication entry 'depot' (bearer) applies"
+    no_entry_hint = "No authentication entry matches this URL"
+    if applies:
+        assert applies_hint in caplog.text
+        assert no_entry_hint not in caplog.text
+    else:
+        assert no_entry_hint in caplog.text
+        assert applies_hint not in caplog.text
 
 
 # ############################################################################
