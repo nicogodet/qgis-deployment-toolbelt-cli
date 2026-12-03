@@ -11,7 +11,7 @@ A scenario has 3 main sections, plus an optional fourth one:
 - `metadata`: to describe the scenario (title, description, etc.). It also accepts an optional `qdt_min_version` key to state the minimum QDT version required to run the scenario (following simple [SemVer](https://semver.org/)). If the running QDT is older than this, the scenario is considered invalid and won't run.
 - `settings`: to set execution parameters to be applied to QDT, in the form of keys/values
 - `steps`: the steps that the deployment scenario will successively take. Each step can call for a "job".
-- `authentication` (optional): the URL prefixes which require credentials to download plugins, and how to send them (`basic`, `bearer` or `header`). Secrets are never written in the scenario but in `QDT_AUTH_<ID>_*` environment variables. Set `qdt_min_version` when using it. See [How to download plugins from a private repository](../guides/howto_plugins_private_repository.md).
+- `authentication` (optional): the URL prefixes which require credentials, and how to send them (`basic`, `bearer` or `header`). It applies to every HTTP request QDT makes: plugin archives, profiles downloaded over HTTP, a remote scenario and `upgrade`; for the last two, only the entries declared in the environment apply (the scenario is not read yet, or not at all). Secrets are never written in the scenario but in `QDT_AUTH_<ID>_*` environment variables. Set `qdt_min_version` when using it. See [How to authenticate QDT downloads](../guides/howto_plugins_private_repository.md).
 
 ```yaml
 authentication:

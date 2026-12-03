@@ -1,8 +1,15 @@
-# How to download plugins from a private repository (authentication)
+# How to authenticate QDT downloads (private plugins repository and more)
 
-QDT only downloads the plugin ZIP archive pointed to by the `url` of the plugin in the `profile.json`. The `plugins.xml` of the repository is not read.
+Authentication applies to every HTTP request QDT makes, not only to plugins:
 
-When the server hosting the archives is protected, QDT can send credentials. Two ways are available:
+- the plugin ZIP archives;
+- the profiles downloaded over HTTP;
+- a remote scenario: only the entries declared in the environment can apply, since the scenario is not read yet;
+- the `upgrade` command: only the entries declared in the environment apply, since no scenario is read.
+
+For plugins, QDT only downloads the ZIP archive pointed to by the `url` of the plugin in the `profile.json`. The `plugins.xml` of the repository is not read.
+
+When a server is protected, QDT can send credentials. Two ways are available:
 
 - the `authentication` section of the scenario (recommended): it declares *where* the credentials apply and *how* they are sent (HTTP Basic, Bearer token or custom header). The secret itself stays in an environment variable of the computer;
 - a [netrc file](#using-a-netrc-file-alternative): no configuration in the scenario, but HTTP Basic only.

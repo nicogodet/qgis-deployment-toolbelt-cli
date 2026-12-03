@@ -680,8 +680,15 @@ class QdtSession(Session):
     ) -> None:
         """Strip and re-resolve the credentials of a redirected request.
 
-        Replaces the requests implementation, which re-applies netrc on every hop
-        and so overrides an Authorization header set by the caller.
+        Replaces the requests implementation, with deliberate differences:
+
+        - netrc is not re-applied on a same-host redirect over an Authorization
+          header set by the caller (requests would override it);
+        - the headers of the entries, custom ones included, are stripped when the
+          redirect leaves the host or the prefix of the entry, then the credentials
+          are resolved again for the new URL;
+        - credentials embedded in the redirect Location are sent as Basic when no
+          entry matches.
 
         Args:
             prepared_request (PreparedRequest): request to the redirect target
