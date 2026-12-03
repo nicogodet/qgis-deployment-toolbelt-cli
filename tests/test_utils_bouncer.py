@@ -100,6 +100,21 @@ def test_exit_cli_error_redacts_message():
     assert "https://bob:***@h/c.zip" in str(excinfo.value.code)
 
 
+def test_exit_cli_error_keeps_non_string_exit_value():
+    with pytest.raises(SystemExit) as excinfo:
+        exit_cli_error(FileNotFoundError(2, "No such file"))
+    assert excinfo.value.code == 2
+
+
+def test_exit_cli_error_redacts_non_string_exit_value():
+    with pytest.raises(SystemExit) as excinfo:
+        exit_cli_error(
+            ConnectionError(ValueError("url: /x?private_token=glpat-12345678"))
+        )
+    assert "glpat-12345678" not in str(excinfo.value.code)
+    assert "private_token=***" in str(excinfo.value.code)
+
+
 # ############################################################################
 # ####### Stand-alone run ########
 # ################################

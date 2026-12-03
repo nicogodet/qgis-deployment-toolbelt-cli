@@ -57,6 +57,9 @@ def exit_cli_error(
         else:
             message = getattr(message, "message", repr(message))
     if abort:
+        # int and None are exit statuses; anything else is printed, so redact it
+        if message is None or isinstance(message, int):
+            sys.exit(message)
         sys.exit(redact_text(str(message)))
 
 
