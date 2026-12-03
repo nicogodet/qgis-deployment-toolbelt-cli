@@ -24,6 +24,7 @@ from qgis_deployment_toolbelt.jobs.generic_job import GenericJob
 from qgis_deployment_toolbelt.plugins.plugin import QgisPlugin
 from qgis_deployment_toolbelt.utils.check_path import check_path
 from qgis_deployment_toolbelt.utils.file_downloader import download_remote_file_to_local
+from qgis_deployment_toolbelt.utils.http_auth import get_auth_registry
 from qgis_deployment_toolbelt.utils.str2bool import str2bool
 
 
@@ -251,6 +252,15 @@ class JobPluginsDownloader(GenericJob):
         """
         downloaded_plugins: list[QgisPlugin] = []
         failed_plugins: list[QgisPlugin] = []
+
+        auth_registry = get_auth_registry()
+        for plugin in plugins_to_download:
+            if plugin.download_url and (
+                entry := auth_registry.find_entry(plugin.download_url)
+            ):
+                logger.debug(
+                    f"Plugin {plugin.name}: authentication entry '{entry.id}'."
+                )
 
         if threads < 2:
             logger.debug(

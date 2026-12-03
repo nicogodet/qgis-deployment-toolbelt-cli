@@ -23,13 +23,19 @@ from pytest_httpserver import HTTPServer
 from requests import exceptions as requests_exceptions
 from werkzeug import Response
 
-# project
 from qgis_deployment_toolbelt.utils.file_downloader import (
     TruststoreAdapter,
     download_remote_file_to_local,
     get_http_session,
 )
-from qgis_deployment_toolbelt.utils.http_auth import QdtAuth, QdtSession
+
+# project
+from qgis_deployment_toolbelt.utils.http_auth import (
+    AuthEntry,
+    QdtAuth,
+    QdtSession,
+    configure_auth_registry,
+)
 
 
 # ############################################################################
@@ -239,6 +245,57 @@ def test_authorization_survives_same_host_redirect_with_netrc(
     )
     assert not httpserver.oneshot_handlers
     assert (tmp_path / "plugin.zip").read_bytes() == b"PK"
+
+
+@pytest.mark.parametrize(
+    ("status", "with_entry", "expected"),
+    [
+        (404, True, "Authentication entry 'depot' (bearer) applies"),
+        (401, True, "Authentication entry 'depot' (bearer) applies"),
+        (401, False, "No authentication entry matches this URL"),
+        (404, False, None),
+    ],
+)
+def test_http_error_authentication_hint(
+    httpserver: HTTPServer,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    with_entry: bool,
+    expected: str | None,
+):
+    """Test an HTTP error on a protected resource logs an authentication hint."""
+    monkeypatch.setenv("NETRC", str(tmp_path / "none"))
+    if with_entry:
+        configure_auth_registry(
+            [
+                AuthEntry(
+                    id="depot",
+                    url=f"http://127.0.0.1:{httpserver.port}/",
+                    type="bearer",
+                )
+            ]
+        )
+    httpserver.expect_oneshot_request("/a.zip").respond_with_data(
+        "denied", status=status
+    )
+
+    with pytest.raises(requests_exceptions.HTTPError):
+        download_remote_file_to_local(
+            remote_url_to_download=f"http://127.0.0.1:{httpserver.port}/a.zip",
+            local_file_path=tmp_path / "a.zip",
+        )
+
+    no_entry_hint = "No authentication entry matches this URL"
+    entry_hint = "Authentication entry 'depot'"
+    if expected is None:
+        assert no_entry_hint not in caplog.text
+        assert entry_hint not in caplog.text
+    else:
+        assert expected in caplog.text
+        if with_entry:
+            assert "QDT_AUTH_DEPOT_*" in caplog.text
 
 
 # ############################################################################

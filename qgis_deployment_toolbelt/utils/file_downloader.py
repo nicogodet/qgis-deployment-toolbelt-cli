@@ -24,7 +24,12 @@ from urllib3.exceptions import InsecureRequestWarning
 from qgis_deployment_toolbelt.__about__ import __title_clean__, __version__
 from qgis_deployment_toolbelt.constants import HTTP_ERROR_BODY_MAX_LOGGED_BYTES
 from qgis_deployment_toolbelt.utils.formatters import convert_octets
-from qgis_deployment_toolbelt.utils.http_auth import HeaderAuth, QdtAuth, QdtSession
+from qgis_deployment_toolbelt.utils.http_auth import (
+    HeaderAuth,
+    QdtAuth,
+    QdtSession,
+    get_auth_registry,
+)
 from qgis_deployment_toolbelt.utils.proxies import get_proxy_settings
 from qgis_deployment_toolbelt.utils.str2bool import str2bool
 from qgis_deployment_toolbelt.utils.trash_or_delete import move_files_to_trash_or_delete
@@ -103,6 +108,28 @@ def get_http_session(user_agent: str = f"{__title_clean__}/{__version__}") -> Se
         session.mount("https://", TruststoreAdapter())
 
     return session
+
+
+def _log_authentication_hint(url: str, status_code: int) -> None:
+    """Log which authentication entry applies to a URL answering 401, 403 or 404.
+
+    Only the entry identifier, type and environment prefix are logged, never a secret.
+
+    Args:
+        url: requested URL
+        status_code: HTTP status of the failed response
+    """
+    if (entry := get_auth_registry().find_entry(url)) is not None:
+        logger.error(
+            f"Authentication entry '{entry.id}' ({entry.type}) applies to this URL. "
+            f"Check the {entry.env_prefix}_* environment variables and the token "
+            "scope. Some servers answer 404 to invalid credentials."
+        )
+    elif status_code in (401, 403):
+        logger.error(
+            "No authentication entry matches this URL. See "
+            "https://qgis-deployment.github.io/qgis-deployment-toolbelt-cli/guides/howto_plugins_private_repository.html"
+        )
 
 
 def download_remote_file_to_local(
@@ -209,6 +236,8 @@ def download_remote_file_to_local(
                 "HTTP response headers: "
                 f"{ {k: v for k, v in response.headers.items() if k.lower() != 'set-cookie'} }"
             )
+            if response.status_code in (401, 403, 404):
+                _log_authentication_hint(remote_url_to_download, response.status_code)
 
         raise
     except requests_exceptions.SSLError as error:

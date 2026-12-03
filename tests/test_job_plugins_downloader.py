@@ -16,15 +16,23 @@
 
 # Standard library
 import json
+import logging
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+# 3rd party
+import pytest
+from pytest_httpserver import HTTPServer
+from werkzeug import Request, Response
+
 # package
 from qgis_deployment_toolbelt.jobs.job_plugins_downloader import JobPluginsDownloader
 from qgis_deployment_toolbelt.plugins.plugin import QgisPlugin
 from qgis_deployment_toolbelt.profiles.qdt_profile import QdtProfile
+from qgis_deployment_toolbelt.utils.http_auth import AuthEntry, configure_auth_registry
+from tests.helpers import build_fake_plugin_zip
 
 
 # #############################################################################
@@ -188,6 +196,47 @@ class TestJobPluginsDownloader(unittest.TestCase):
             )
             self.assertEqual([p.name for p in failed], ["broken_plugin"])
             self.assertTrue(any("broken_plugin" in line for line in logs.output))
+
+
+def test_download_remote_plugins_logs_authentication_entry(
+    httpserver: HTTPServer,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Test the job traces the authentication entry applying to each plugin."""
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setenv("NETRC", str(tmp_path / "none"))
+    monkeypatch.setenv("QDT_AUTH_DEPOT_TOKEN", "s3cret-token")
+    base_url = f"http://127.0.0.1:{httpserver.port}"
+    configure_auth_registry(
+        [AuthEntry(id="depot", url=f"{base_url}/p/", type="bearer")]
+    )
+
+    def serve(request: Request) -> Response:
+        if request.headers.get("Authorization") != "Bearer s3cret-token":
+            return Response("denied", status=401)
+        return Response(
+            build_fake_plugin_zip(folder_name="demo", version="1.0.0"),
+            content_type="application/zip",
+        )
+
+    httpserver.expect_request("/p/demo.1.0.0.zip").respond_with_handler(serve)
+    plugin = QgisPlugin(name="demo", url=f"{base_url}/p/demo.1.0.0.zip")
+    no_url_plugin = QgisPlugin(name="nourl")
+    assert no_url_plugin.download_url is None
+
+    job = JobPluginsDownloader(options={})
+    downloaded, failed = job.download_remote_plugins(
+        plugins_to_download=[plugin, no_url_plugin],
+        destination_parent_folder=tmp_path,
+        threads=1,
+    )
+
+    assert downloaded == [plugin]
+    assert failed == [no_url_plugin]
+    assert "authentication entry 'depot'" in caplog.text
+    assert "s3cret-token" not in caplog.text
 
 
 # ############################################################################
