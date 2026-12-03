@@ -41,7 +41,18 @@ from qgis_deployment_toolbelt.utils.str2bool import str2bool
 AuthType = Literal["basic", "bearer", "header"]
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
-FORBIDDEN_HEADERS: frozenset[str] = frozenset({"authorization", "host", "cookie"})
+FORBIDDEN_HEADERS: frozenset[str] = frozenset(
+    {
+        "authorization",
+        "connection",
+        "content-length",
+        "cookie",
+        "host",
+        "proxy-authorization",
+        "te",
+        "transfer-encoding",
+    }
+)
 HEADER_NAME_PATTERN = re.compile(r"[A-Za-z0-9-]+")
 ENV_URL_PATTERN = re.compile(r"^QDT_AUTH_(?P<id>.+)_URL$")
 ENV_AUTH_VARIABLE_PATTERN = re.compile(
@@ -458,7 +469,11 @@ def parse_auth_entries(raw: object) -> tuple[list[AuthEntry], list[str]]:
         try:
             entry = AuthEntry.model_validate(item)
         except ValidationError as err:
-            errors.append(f"{label}: {_summarize_validation_error(err)}")
+            # the label already names the entry
+            summary = _summarize_validation_error(err)
+            if isinstance(known_id, str):
+                summary = summary.removeprefix(f"Entry '{known_id}': ")
+            errors.append(f"{label}: {summary}")
             continue
 
         if (other := prefixes.get(entry.env_prefix)) is not None:

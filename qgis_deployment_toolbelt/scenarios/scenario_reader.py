@@ -244,7 +244,7 @@ class ScenarioReader:
             return []
         return [
             f"Setting '{name}' holds a secret: secrets must not be stored in a "
-            f"scenario. Set the QDT_{SETTING_PREFIX_PATTERN.sub('', name)} environment variable on the computer "
+            f"scenario. Set the QDT_{SETTING_PREFIX_PATTERN.sub('', name).upper()} environment variable on the computer "
             "instead."
             for name in self.settings
             if isinstance(name, str)

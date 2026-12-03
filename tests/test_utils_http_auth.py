@@ -120,6 +120,11 @@ def test_env_prefix():
         {**ENTRY, "type": "header", "header": "authorization"},
         {**ENTRY, "type": "header", "header": "Host"},
         {**ENTRY, "type": "header", "header": "Cookie"},
+        {**ENTRY, "type": "header", "header": "Content-Length"},
+        {**ENTRY, "type": "header", "header": "transfer-encoding"},
+        {**ENTRY, "type": "header", "header": "Connection"},
+        {**ENTRY, "type": "header", "header": "TE"},
+        {**ENTRY, "type": "header", "header": "Proxy-Authorization"},
         {**ENTRY, "type": "header", "header": "X Token"},
         {**ENTRY, "unknown": 1},
     ],
@@ -284,6 +289,13 @@ def test_parse_auth_entries_reports_errors():
         ["'authentication' must be a list, not str."],
     )
     assert parse_auth_entries(None) == ([], [])
+
+
+def test_parse_auth_entries_names_the_entry_once():
+    _, errors = parse_auth_entries(
+        [{"id": "s", "url": "ftp://x.tld/", "type": "basic"}]
+    )
+    assert errors == ["entry 's': url scheme must be http or https."]
 
 
 def test_configure_registry_environment_wins(monkeypatch, caplog):

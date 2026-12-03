@@ -20,7 +20,7 @@ Add an `authentication` section to the scenario. Each entry has:
 | `id` | yes | Identifier of the entry, starting with a letter (letters, digits, `_` and `-`). It names the environment variables holding the secret. |
 | `url` | yes | URL prefix the entry applies to. No credentials, query or fragment in it. |
 | `type` | yes | `basic`, `bearer` or `header`. |
-| `header` | for `header` only | Name of the HTTP header holding the secret (letters, digits and `-`). `Authorization`, `Host` and `Cookie` are refused: use `basic` or `bearer` for `Authorization`. |
+| `header` | for `header` only | Name of the HTTP header holding the secret (letters, digits and `-`). `Authorization`, `Proxy-Authorization`, `Host`, `Cookie`, `Connection`, `Content-Length`, `Transfer-Encoding` and `TE` are refused: use `basic` or `bearer` for `Authorization`. |
 | `allow_insecure` | no | `true` to send the secret over plain HTTP to a host other than loopback. Default: `false`. |
 
 :::{important}
