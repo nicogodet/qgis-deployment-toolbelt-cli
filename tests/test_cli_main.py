@@ -12,6 +12,7 @@ Author: Julien Moura (Oslandia)
 
 # Standard library
 import json
+import logging
 import tempfile
 from os import environ, getenv
 from pathlib import Path
@@ -256,7 +257,7 @@ def test_main_run_unexising_jobs(capsys):
     assert err == ""
 
 
-def test_main_run_loads_authentication_registry(tmp_path):
+def test_main_run_loads_authentication_registry(tmp_path, caplog):
     """Entries of the scenario and of its settings reach the registry before jobs."""
     scenario_file = tmp_path / "auth.qdt.yml"
     scenario_file.write_text(
@@ -274,9 +275,20 @@ def test_main_run_loads_authentication_registry(tmp_path):
         "  - uses: unknown-job\n",
         encoding="UTF-8",
     )
-    with pytest.raises(SystemExit):
+    with caplog.at_level(logging.INFO), pytest.raises(SystemExit):
         cli.main(["deploy", f"--scenario={scenario_file.resolve()}"])
 
+    info_lines = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelname == "INFO"
+        and "Authentication entries" in record.getMessage()
+    ]
+    assert len(info_lines) == 1
+    assert "depot" in info_lines[0]
+    assert "envonly" in info_lines[0]
+    assert "env.tld" not in caplog.text
+    assert "depot.tld" not in caplog.text
     assert {entry.id for entry in get_auth_registry().entries} == {"envonly", "depot"}
 
 

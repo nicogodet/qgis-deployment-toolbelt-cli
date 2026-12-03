@@ -315,6 +315,8 @@ class TestScenarioReader(unittest.TestCase):
         for settings in (
             b"  AUTH_DEPOT_TOKEN: abc\n",
             b"  QDT_AUTH_DEPOT_PASSWORD: abc\n",
+            b"  auth_depot_token: abc\n",
+            b"  Qdt_Auth_Depot_Password: abc\n",
         ):
             reader = ScenarioReader(
                 in_yaml=BytesIO(
@@ -328,8 +330,24 @@ class TestScenarioReader(unittest.TestCase):
         reader = ScenarioReader(
             in_yaml=BytesIO(
                 _AUTH_BASE.replace(
+                    b"settings:\n", b"settings:\n  AUTH_DEPOT_TOKEN: abc\n"
+                )
+            )
+        )
+        self.assertEqual(
+            reader.validate_scenario()[1],
+            [
+                "Setting 'AUTH_DEPOT_TOKEN' holds a secret: secrets must not be "
+                "stored in a scenario. Set the QDT_AUTH_DEPOT_TOKEN environment "
+                "variable on the computer instead."
+            ],
+        )
+
+        reader = ScenarioReader(
+            in_yaml=BytesIO(
+                _AUTH_BASE.replace(
                     b"settings:\n",
-                    b"settings:\n  AUTH_DEPOT_URL: https://x/\n  AUTH_DEPOT_USERNAME: bob\n",
+                    b"settings:\n  AUTH_DEPOT_URL: https://x/\n  auth_depot_username: bob\n",
                 )
             )
         )

@@ -37,8 +37,10 @@ from qgis_deployment_toolbelt.utils.http_auth import AuthEntry, parse_auth_entri
 # logs
 logger = logging.getLogger(__name__)
 
-# settings which hold a secret, once the QDT_ prefix is removed
-SECRET_SETTING_PATTERN = re.compile(r"^AUTH_.+_(TOKEN|PASSWORD)$")
+# settings which hold a secret, once the QDT_ prefix is removed. Case-insensitive:
+# Windows upper-cases environment variable names.
+SECRET_SETTING_PATTERN = re.compile(r"^AUTH_.+_(TOKEN|PASSWORD)$", re.IGNORECASE)
+SETTING_PREFIX_PATTERN = re.compile(r"^QDT_", re.IGNORECASE)
 
 
 # #############################################################################
@@ -242,11 +244,11 @@ class ScenarioReader:
             return []
         return [
             f"Setting '{name}' holds a secret: secrets must not be stored in a "
-            f"scenario. Set the QDT_{name.removeprefix('QDT_')} environment variable on the computer "
+            f"scenario. Set the QDT_{SETTING_PREFIX_PATTERN.sub('', name)} environment variable on the computer "
             "instead."
             for name in self.settings
             if isinstance(name, str)
-            and SECRET_SETTING_PATTERN.match(name.removeprefix("QDT_"))
+            and SECRET_SETTING_PATTERN.match(SETTING_PREFIX_PATTERN.sub("", name))
         ]
 
     def _check_authentication(self) -> list[str]:
