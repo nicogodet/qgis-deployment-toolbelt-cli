@@ -90,7 +90,8 @@ def filename_from_url(url: str) -> str:
     """
     url_splitted = urlsplit(url)
 
-    url_host = sluggy(url_splitted.netloc)
+    # host and port only: userinfo (credentials) must not reach the local path
+    url_host = sluggy(url_splitted.netloc.rpartition("@")[2])
     url_path = PurePosixPath(url_splitted.path)
     url_file_parent = url_path.parent
     url_file_name = url_path.name

@@ -67,6 +67,29 @@ class TestUtilsUrlHelpers(unittest.TestCase):
         url = "https://example.com/files/data.txt?token=123"
         self.assertEqual(filename_from_url(url), "examplecom/files/data.txt")
 
+    def test_url_credentials_left_out(self):
+        """Test URL credentials do not reach the filename."""
+        url = "https://bob:s3cretpw@example.org:8443/a/b/scenario.qdt.yml"
+        filename = filename_from_url(url)
+        self.assertEqual(
+            filename, filename_from_url("https://example.org:8443/a/b/scenario.qdt.yml")
+        )
+        self.assertNotIn("bob", filename)
+        self.assertNotIn("s3cretpw", filename)
+
+    def test_url_token_as_user_left_out(self):
+        """Test a token passed as URL user does not reach the filename."""
+        filename = filename_from_url("https://glpat-12345678@example.org/x.yml")
+        self.assertEqual(filename, filename_from_url("https://example.org/x.yml"))
+        self.assertNotIn("glpat", filename)
+        self.assertNotIn("12345678", filename)
+
+    def test_url_ipv6_with_credentials(self):
+        """Test an IPv6 host with credentials."""
+        filename = filename_from_url("http://bob:s3cretpw@[::1]:8080/x.yml")
+        self.assertEqual(filename, filename_from_url("http://[::1]:8080/x.yml"))
+        self.assertNotIn("s3cretpw", filename)
+
 
 # ############################################################################
 # ####### Stand-alone run ########
