@@ -24,7 +24,7 @@ Add an `authentication` section to the scenario. Each entry has:
 | `allow_insecure` | no | `true` to send the secret over plain HTTP to a host other than loopback. Default: `false`. |
 
 :::{important}
-Set `metadata.qdt_min_version` in a scenario using `authentication`: a QDT version which does not know the section ignores it silently and downloads without credentials. QDT warns when the key is missing. Use the number of the first release including this section (`0.51.0` in the examples below).
+Set `metadata.qdt_min_version` in a scenario using `authentication`: a QDT version which does not know the section ignores it silently and downloads without credentials. QDT warns when the key is missing. The version in the examples below (`0.51.0`) is only an example: replace it by the first QDT release that includes this section.
 :::
 
 ### Example: HTTP Basic (plugins repository behind a web server)
@@ -44,7 +44,9 @@ authentication:
 
 settings: {}
 
-steps: []
+steps:
+  - name: Download the plugins
+    uses: qplugins-downloader
 ```
 
 On each computer, set the secret in the environment (see [below](#environment-variables)):
@@ -92,10 +94,12 @@ The secret is read from the environment, never from the scenario. `<ID>` is the 
 | Variable | Used by | Description |
 | :-- | :-- | :-- |
 | `QDT_AUTH_<ID>_PASSWORD` | `basic` | Password. Required. |
-| `QDT_AUTH_<ID>_USERNAME` | `basic` | User name. Optional, empty by default (token-only Basic, as with Azure DevOps). |
+| `QDT_AUTH_<ID>_USERNAME` | `basic` | User name. Optional, empty by default (token-only Basic). |
 | `QDT_AUTH_<ID>_TOKEN` | `bearer`, `header` | Token. Required. |
 
-Values are stripped of surrounding whitespace. A value containing a control character (a line break, for example) is refused, with an error naming the variable. When the variable of a declared entry is missing, the request is sent without credentials and a warning names the missing variable.
+Values are stripped of surrounding whitespace. A value containing a control character (a line break, for example) is refused, with an error naming the variable. When the secret variable of a matching entry is missing or refused, QDT logs a warning or an error naming the variable and skips the entry for that request: it then falls back to the credentials embedded in the URL or to the netrc file if any, otherwise the request is sent without credentials.
+
+The examples use POSIX `export`. In PowerShell, use `$env:QDT_AUTH_PLUGINS_INTRANET_PASSWORD="<password>"` (current session only). The variables must be visible to the account that runs QDT: a scheduled task running under another account does not see the user-level variables of the administrator.
 
 ### Declaring the entry in the environment only
 
@@ -108,7 +112,7 @@ The entry itself can also be declared in the environment, with the variables bel
 | `QDT_AUTH_<ID>_HEADER` | Header name, for `header`. |
 | `QDT_AUTH_<ID>_ALLOW_INSECURE` | `true` or `false`. |
 
-Here the identifier is the `<ID>` part of the name, in lowercase. The non-secret form can also be written in the `settings` of the scenario, without the `QDT_` prefix (`AUTH_<ID>_URL`, `AUTH_<ID>_TYPE`, `AUTH_<ID>_HEADER`, `AUTH_<ID>_ALLOW_INSECURE`, `AUTH_<ID>_USERNAME`). A secret (`AUTH_*_TOKEN`, `AUTH_*_PASSWORD`, whatever the letter case, with or without `QDT_`) in `settings` makes the scenario invalid.
+Here the identifier is the `<ID>` part of the name, in lowercase; it must start with a letter. The non-secret form can also be written in the `settings` of the scenario, without the `QDT_` prefix (`AUTH_<ID>_URL`, `AUTH_<ID>_TYPE`, `AUTH_<ID>_HEADER`, `AUTH_<ID>_ALLOW_INSECURE`, `AUTH_<ID>_USERNAME`). A secret (`AUTH_*_TOKEN`, `AUTH_*_PASSWORD`, whatever the letter case, with or without `QDT_`) in `settings` makes the scenario invalid.
 
 ```sh
 export QDT_AUTH_PLUGINS_URL=https://plugins.example.org/qgis/
@@ -117,7 +121,7 @@ export QDT_AUTH_PLUGINS_PASSWORD=<password>
 qdt --scenario https://scenarios.example.org/private/scenario.qdt.yml
 ```
 
-An entry of the scenario replaces an entry declared in the environment with the same identifier (QDT logs a warning).
+An entry of the scenario replaces an entry declared in the environment when both give the same `<ID>` once normalised as above: the scenario entry `plugins-intranet` replaces the one declared by `QDT_AUTH_PLUGINS_INTRANET_URL`. QDT logs a warning.
 
 ### Which URLs an entry applies to
 
@@ -137,7 +141,7 @@ On a redirect, the credentials are resolved again for each hop: a secret is neve
 For each request, QDT takes the first of:
 
 1. an `Authorization` header already set by the caller;
-1. a declared entry whose prefix matches the URL;
+1. a declared entry whose prefix matches the URL and whose secret is available;
 1. the credentials embedded in the URL;
 1. the netrc file;
 1. nothing.
@@ -157,11 +161,11 @@ An entry is sent to every URL under its prefix. Two layouts for a repository hol
 - Secrets are set in the environment of the computer, never in the scenario or the profile.
 - Use read-only tokens with the minimal scope (`read_api`, a read-only deploy token...), dedicated to QDT.
 - QDT masks the secrets in its logs: URL passwords and sensitive query parameters whatever their length, and the secrets of the entries by value. A secret shorter than 8 characters is not masked by value: use tokens of 8 characters or more.
-- The `QDT_AUTH_*` variables are not available in the [rules](../reference/qdt_profile.md#rules) of the profiles.
+- The `QDT_AUTH_*` variables are no longer available in the [rules](../reference/qdt_profile.md#rules) of the profiles (they were before: a rule using one must be changed).
 
 ### Troubleshooting
 
-When a download fails with a `401`, `403` or `404`, QDT logs which entry applies to the URL which answered (and the variables to check), or that no entry matches it. Run QDT with `-vvv` for details.
+When a download fails with a `401`, `403` or `404`, QDT logs which entry applies to the URL which answered, with the variables to check. For a `401` or `403` with no matching entry, it logs that none matches. For a `404` with no matching entry, nothing is logged: remember that some servers answer `404` to an invalid token or to a missing one. Run QDT with `-vvv` for details.
 
 ## Using a netrc file (alternative)
 
