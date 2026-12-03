@@ -373,7 +373,7 @@ class AuthRegistry:
             if self._report_once(entry, variable):
                 logger.warning(
                     f"Authentication entry '{entry.id}' matches but {variable} "
-                    "is not set: request sent without credentials."
+                    "is not set: entry ignored for this request."
                 )
             return None
 

@@ -233,6 +233,10 @@ def test_missing_secret_warns_once(caplog):
     assert registry.resolve("https://x.tld/a") is None
     assert registry.resolve("https://x.tld/b") is None
     assert caplog.text.count("QDT_AUTH_X_TOKEN is not set") == 1
+    assert (
+        "Authentication entry 'x' matches but QDT_AUTH_X_TOKEN is not set: "
+        "entry ignored for this request." in caplog.text
+    )
 
 
 def test_basic_without_username_and_stripped_secret(monkeypatch):
@@ -462,6 +466,28 @@ def test_no_entry_no_credentials(servers, no_netrc):
     _get(first.url_for("/pub/a.zip"))
     assert len(received) == 1
     assert "authorization" not in received[0]
+
+
+def test_entry_without_secret_sends_nothing(servers, monkeypatch, no_netrc):
+    first, _ = servers
+    monkeypatch.delenv("QDT_AUTH_X_TOKEN", raising=False)
+    configure_auth_registry([_header_entry("x", first.url_for("/priv/"))])
+    received = _capture(first, "/priv/a.zip")
+    _get(first.url_for("/priv/a.zip"))
+    assert len(received) == 1
+    assert "authorization" not in received[0]
+    assert "private-token" not in received[0]
+
+
+def test_entry_without_secret_falls_back_to_netrc(servers, tmp_path, monkeypatch):
+    first, _ = servers
+    _write_netrc(tmp_path, monkeypatch)
+    monkeypatch.delenv("QDT_AUTH_X_TOKEN", raising=False)
+    configure_auth_registry([_header_entry("x", first.url_for("/priv/"))])
+    received = _capture(first, "/priv/a.zip")
+    _get(first.url_for("/priv/a.zip"))
+    assert received[0]["authorization"] == _basic("alice", "netrc-pw")
+    assert "private-token" not in received[0]
 
 
 def test_netrc_fallback_still_works(servers, tmp_path, monkeypatch):
