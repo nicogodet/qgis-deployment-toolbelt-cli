@@ -112,7 +112,7 @@ The entry itself can also be declared in the environment, with the variables bel
 | `QDT_AUTH_<ID>_HEADER` | Header name, for `header`. |
 | `QDT_AUTH_<ID>_ALLOW_INSECURE` | `true` or `false`. |
 
-Here the identifier is the `<ID>` part of the name, in lowercase; it must start with a letter. The non-secret form can also be written in the `settings` of the scenario, without the `QDT_` prefix (`AUTH_<ID>_URL`, `AUTH_<ID>_TYPE`, `AUTH_<ID>_HEADER`, `AUTH_<ID>_ALLOW_INSECURE`, `AUTH_<ID>_USERNAME`). A secret (`AUTH_*_TOKEN`, `AUTH_*_PASSWORD`, whatever the letter case, with or without `QDT_`) in `settings` makes the scenario invalid.
+Here the identifier is the `<ID>` part of the name, in lowercase; it must start with a letter. Only one spelling is accepted: variable names in upper case, `<ID>` made of letters, digits and underscores (`QDT_AUTH_PLUGINS_INTRANET_URL`, not `QDT_AUTH_PLUGINS-INTRANET_URL` nor `qdt_auth_plugins_intranet_url`). Another spelling is ignored, with an error giving the expected name. The non-secret form can also be written in the `settings` of the scenario, without the `QDT_` prefix (`AUTH_<ID>_URL`, `AUTH_<ID>_TYPE`, `AUTH_<ID>_HEADER`, `AUTH_<ID>_ALLOW_INSECURE`, `AUTH_<ID>_USERNAME`). A secret (`AUTH_*_TOKEN`, `AUTH_*_PASSWORD`, whatever the letter case, with or without `QDT_`) in `settings` makes the scenario invalid.
 
 ```sh
 export QDT_AUTH_PLUGINS_URL=https://plugins.example.org/qgis/

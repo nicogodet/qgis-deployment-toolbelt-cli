@@ -53,13 +53,13 @@ SENSITIVE_SETTING_NAME_PARTS = ("TOKEN", "PASSWORD", "SECRET", "KEY")
 
 
 def _configure_authentication(
-    scenario: ScenarioReader, machine_prefixes: frozenset[str]
+    scenario: ScenarioReader, machine_environ: dict[str, str]
 ) -> None:
     """Load the authentication entries of the scenario into the registry, logging
     their identifiers only (an URL may hold credentials, a secret never is logged).
     """
     entries = configure_auth_registry(
-        scenario.auth_entries, protected_prefixes=machine_prefixes
+        scenario.auth_entries, machine_environ=machine_environ
     ).entries
     if entries:
         logger.info(
@@ -248,14 +248,14 @@ def run(args: argparse.Namespace):
     if scenario_summary := scenario.summary:
         logger.info(f"Running scenario: {scenario_summary}")
 
-    # entries declared on the computer, before the settings can add any
-    machine_prefixes = machine_auth_prefixes(environ)
+    # environment of the computer, before the settings can change it
+    machine_environ = dict(environ)
 
     # Set environment vars for the scenario
-    _apply_scenario_settings(scenario.settings, machine_prefixes)
+    _apply_scenario_settings(scenario.settings, machine_auth_prefixes(machine_environ))
 
     # settings may declare AUTH_<ID>_URL entries: load the registry once they are set
-    _configure_authentication(scenario, machine_prefixes)
+    _configure_authentication(scenario, machine_environ)
 
     qdt_local_working_folder = get_qdt_working_directory(
         specific_value=(scenario.settings or {}).get("LOCAL_QDT_WORKDIR"),

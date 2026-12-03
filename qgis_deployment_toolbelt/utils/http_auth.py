@@ -56,7 +56,7 @@ FORBIDDEN_HEADERS: frozenset[str] = frozenset(
 HEADER_NAME_PATTERN = re.compile(r"[A-Za-z0-9-]+")
 ENV_URL_PATTERN = re.compile(r"^QDT_AUTH_(?P<id>.+)_URL$")
 ENV_AUTH_VARIABLE_PATTERN = re.compile(
-    r"^(?P<prefix>QDT_AUTH_.+)_(?:URL|TYPE|HEADER|ALLOW_INSECURE|USERNAME|PASSWORD|TOKEN)$"
+    r"^QDT_AUTH_(?P<id>.+)_(?:URL|TYPE|HEADER|ALLOW_INSECURE|USERNAME|PASSWORD|TOKEN)$"
 )
 
 logger = logging.getLogger(__name__)
@@ -81,7 +81,8 @@ def _env_prefix(entry_id: str) -> str:
 
 
 def machine_auth_prefixes(environ: Mapping[str, str]) -> frozenset[str]:
-    """Environment prefixes of the entries declared by QDT_AUTH_<ID>_URL variables.
+    """Environment prefixes of the entries declared by QDT_AUTH_<ID>_URL variables,
+    whatever their spelling.
 
     Args:
         environ (Mapping[str, str]): variables to read
@@ -92,12 +93,13 @@ def machine_auth_prefixes(environ: Mapping[str, str]) -> frozenset[str]:
     return frozenset(
         _env_prefix(match.group("id"))
         for name in environ
-        if (match := ENV_URL_PATTERN.match(name))
+        if (match := ENV_URL_PATTERN.match(name.upper()))
     )
 
 
 def auth_setting_prefix(name: str) -> str | None:
-    """Entry prefix of a QDT_AUTH_<ID>_<SUFFIX> variable name, whatever its case.
+    """Normalised entry prefix of a QDT_AUTH_<ID>_<SUFFIX> variable name, whatever
+    its spelling.
 
     Args:
         name (str): variable name
@@ -106,7 +108,7 @@ def auth_setting_prefix(name: str) -> str | None:
         str | None: prefix, e.g. "QDT_AUTH_PLUGINS", None for another variable
     """
     match = ENV_AUTH_VARIABLE_PATTERN.match(name.upper())
-    return match.group("prefix") if match else None
+    return _env_prefix(match.group("id")) if match else None
 
 
 def _is_safe_path(path: str) -> bool:
@@ -502,10 +504,17 @@ def entries_from_environment(environ: Mapping[str, str]) -> list[AuthEntry]:
     """
     entries: list[AuthEntry] = []
     for name, value in environ.items():
-        match = ENV_URL_PATTERN.match(name)
+        match = ENV_URL_PATTERN.match(name.upper())
         if match is None:
             continue
-        prefix = f"QDT_AUTH_{match.group('id')}"
+        prefix = _env_prefix(match.group("id"))
+        if name != f"{prefix}_URL":
+            # one spelling only: the siblings and the secret are read under it
+            logger.error(
+                f"Authentication entry from {name} ignored: write it {prefix}_URL "
+                "(upper case, identifier made of letters, digits and underscores)."
+            )
+            continue
         data: dict[str, object] = {
             "id": match.group("id").lower(),
             "url": value.strip(),
@@ -547,7 +556,7 @@ def get_auth_registry() -> AuthRegistry:
 
 def configure_auth_registry(
     scenario_entries: Iterable[AuthEntry] = (),
-    protected_prefixes: Iterable[str] | None = None,
+    machine_environ: Mapping[str, str] | None = None,
 ) -> AuthRegistry:
     """Rebuild the registry from the environment and the scenario entries.
 
@@ -556,20 +565,36 @@ def configure_auth_registry(
 
     Args:
         scenario_entries (Iterable[AuthEntry], optional): entries of the scenario.
-        protected_prefixes (Iterable[str] | None, optional): prefixes of the entries
-            declared on the computer, read before the scenario settings were applied.
-            Defaults to None: every entry of the environment is protected.
+        machine_environ (Mapping[str, str] | None, optional): environment of the
+            computer, taken before the scenario settings were applied; the entries
+            added since come from the settings. Defaults to None: the current
+            environment, every entry of it belonging to the computer.
 
     Returns:
         AuthRegistry: the new registry
     """
     global _registry
-    environment = entries_from_environment(os.environ)
-    protected = (
-        {entry.env_prefix for entry in environment}
-        if protected_prefixes is None
-        else set(protected_prefixes)
-    )
+    snapshot = dict(os.environ) if machine_environ is None else machine_environ
+    machine = entries_from_environment(snapshot)
+    protected = machine_auth_prefixes(snapshot)
+    # URL variables unchanged since the snapshot are the computer ones, read above
+    added_environ = {
+        name: value
+        for name, value in os.environ.items()
+        if not (ENV_URL_PATTERN.match(name) and snapshot.get(name) == value)
+    }
+
+    settings: list[AuthEntry] = []
+    for entry in entries_from_environment(added_environ):
+        if entry.env_prefix in protected:
+            logger.warning(
+                f"Authentication entry '{entry.id}' from the scenario settings "
+                "ignored: an entry with the same identifier is declared on the "
+                "computer."
+            )
+            continue
+        settings.append(entry)
+
     scenario: list[AuthEntry] = []
     for entry in scenario_entries:
         if entry.env_prefix in protected:
@@ -580,8 +605,9 @@ def configure_auth_registry(
             continue
         scenario.append(entry)
     scenario_prefixes = {entry.env_prefix for entry in scenario}
+
     merged: list[AuthEntry] = []
-    for entry in environment:
+    for entry in settings:
         if entry.env_prefix in scenario_prefixes:
             logger.warning(
                 f"Authentication entry '{entry.id}' from the scenario settings is "
@@ -590,7 +616,7 @@ def configure_auth_registry(
             continue
         merged.append(entry)
     with _registry_lock:
-        _registry = AuthRegistry([*merged, *scenario])
+        _registry = AuthRegistry([*machine, *merged, *scenario])
         return _registry
 
 

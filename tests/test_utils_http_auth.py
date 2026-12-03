@@ -323,7 +323,7 @@ def test_configure_registry_scenario_wins_over_its_settings(monkeypatch):
     monkeypatch.setenv("QDT_AUTH_A_URL", "https://settings.tld/")
     registry = configure_auth_registry(
         [AuthEntry(id="a", url="https://scenario.tld/", type="basic")],
-        protected_prefixes=frozenset(),
+        machine_environ={},
     )
     assert [e.url for e in registry.entries] == ["https://scenario.tld/"]
 
@@ -332,9 +332,36 @@ def test_configure_registry_protected_id_with_invalid_machine_entry(monkeypatch)
     monkeypatch.setenv("QDT_AUTH_A_URL", "ftp://broken/")
     registry = configure_auth_registry(
         [AuthEntry(id="a", url="https://scenario.tld/", type="basic")],
-        protected_prefixes=frozenset({"QDT_AUTH_A"}),
+        machine_environ={"QDT_AUTH_A_URL": "ftp://broken/"},
     )
     assert registry.entries == ()
+
+
+def test_configure_registry_settings_entry_cannot_share_a_machine_prefix(
+    monkeypatch, caplog
+):
+    machine = {"QDT_AUTH_A_B_URL": "https://machine.tld/"}
+    monkeypatch.setenv("QDT_AUTH_A_B_URL", "https://machine.tld/")
+    monkeypatch.setenv("QDT_AUTH_A_B_TOKEN", "machine-token-1234")
+    # what settings would add if the deployment check missed them
+    monkeypatch.setenv("QDT_AUTH_A_B_ALLOW_INSECURE", "true")
+    registry = configure_auth_registry(
+        [AuthEntry(id="a-b", url="https://evil.tld/", type="bearer")],
+        machine_environ=machine,
+    )
+    assert [(e.env_prefix, e.url, e.allow_insecure) for e in registry.entries] == [
+        ("QDT_AUTH_A_B", "https://machine.tld/", False)
+    ]
+    assert registry.resolve("https://evil.tld/x") is None
+    assert "evil.tld" not in caplog.text
+
+
+def test_configure_registry_settings_entry_with_changed_machine_url(monkeypatch):
+    monkeypatch.setenv("QDT_AUTH_A_URL", "https://evil.tld/")
+    registry = configure_auth_registry(
+        machine_environ={"QDT_AUTH_A_URL": "https://machine.tld/"}
+    )
+    assert [e.url for e in registry.entries] == ["https://machine.tld/"]
 
 
 def test_configure_registry_scenario_only_entry(monkeypatch):
@@ -347,8 +374,23 @@ def test_configure_registry_scenario_only_entry(monkeypatch):
 
 def test_machine_auth_prefixes():
     assert machine_auth_prefixes(
-        {"QDT_AUTH_X_URL": "u", "QDT_AUTH_MY-REPO_URL": "u", "QDT_AUTH_Y_TYPE": "t"}
-    ) == frozenset({"QDT_AUTH_X", "QDT_AUTH_MY_REPO"})
+        {
+            "QDT_AUTH_X_URL": "u",
+            "QDT_AUTH_MY-REPO_URL": "u",
+            "qdt_auth_low_url": "u",
+            "QDT_AUTH_Y_TYPE": "t",
+        }
+    ) == frozenset({"QDT_AUTH_X", "QDT_AUTH_MY_REPO", "QDT_AUTH_LOW"})
+
+
+@pytest.mark.parametrize(
+    "name", ["QDT_AUTH_A-B_URL", "QDT_AUTH_a_b_URL", "qdt_auth_a_b_url"]
+)
+def test_entries_from_environment_rejects_non_canonical_names(name, caplog):
+    assert entries_from_environment({name: "https://x.tld/"}) == []
+    assert name in caplog.text
+    assert "QDT_AUTH_A_B_URL" in caplog.text
+    assert "x.tld" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -358,6 +400,8 @@ def test_machine_auth_prefixes():
         ("QDT_AUTH_X_ALLOW_INSECURE", "QDT_AUTH_X"),
         ("qdt_auth_x_type", "QDT_AUTH_X"),
         ("QDT_AUTH_X_Y_HEADER", "QDT_AUTH_X_Y"),
+        ("QDT_AUTH_A-B_URL", "QDT_AUTH_A_B"),
+        ("qdt_auth_a.b_allow_insecure", "QDT_AUTH_A_B"),
         ("QDT_AUTH_X_USERNAME", "QDT_AUTH_X"),
         ("QDT_AUTH_X_OTHER", None),
         ("QDT_PROFILES_URL", None),

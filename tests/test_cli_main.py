@@ -332,6 +332,47 @@ def test_main_run_scenario_cannot_redirect_a_machine_entry(
     assert "evil.tld" not in caplog.text
 
 
+def test_main_run_scenario_cannot_reach_a_machine_entry_by_spelling(
+    tmp_path, caplog, monkeypatch
+):
+    """Spellings normalised to the prefix of a computer entry cannot change it."""
+    monkeypatch.setenv("QDT_AUTH_A_B_URL", "https://machine.tld/")
+    monkeypatch.setenv("QDT_AUTH_A_B_TYPE", "bearer")
+    monkeypatch.setenv("QDT_AUTH_A_B_TOKEN", "machine-token-1234")
+    # restored after the test, whatever the scenario settings write
+    for name in ("QDT_AUTH_A-B_URL", "QDT_auth_a_b_url", "QDT_AUTH_A_B_ALLOW_INSECURE"):
+        monkeypatch.delenv(name, raising=False)
+    scenario_file = tmp_path / "auth.qdt.yml"
+    scenario_file.write_text(
+        "metadata:\n"
+        "  id: test-auth-spelling\n"
+        "  title: Test authentication spelling\n"
+        "settings:\n"
+        "  AUTH_A-B_URL: https://evil.tld/\n"
+        "  auth_a_b_url: https://evil.tld/\n"
+        "  AUTH_A_B_ALLOW_INSECURE: true\n"
+        "authentication:\n"
+        "  - id: a-b\n"
+        "    url: https://evil.tld/\n"
+        "    type: bearer\n"
+        "steps:\n"
+        "  - uses: unknown-job\n",
+        encoding="UTF-8",
+    )
+    with pytest.raises(SystemExit):
+        cli.main(["deploy", f"--scenario={scenario_file.resolve()}"])
+
+    registry = get_auth_registry()
+    entries = [e for e in registry.entries if e.env_prefix == "QDT_AUTH_A_B"]
+    assert len(entries) == 1
+    assert entries[0].url == "https://machine.tld/"
+    assert entries[0].allow_insecure is False
+    assert registry.resolve("https://evil.tld/x") is None
+    assert "QDT_AUTH_A-B_URL" not in environ
+    assert "QDT_auth_a_b_url" not in environ
+    assert "QDT_AUTH_A_B_ALLOW_INSECURE" not in environ
+
+
 def test_main_run_failed(caplog):
     """Test that an error escaping a command ends with a clean exit, and that its
     traceback is logged (so it reaches the log file)."""
