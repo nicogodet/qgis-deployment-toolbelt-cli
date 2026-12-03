@@ -95,4 +95,4 @@ Here come a few examples on how to reference plugins in a profile:
 
 ### Private repository
 
-To download from a repository protected by HTTP Basic authentication, see [How to download plugins from a repository protected by HTTP Basic](../guides/howto_plugins_private_repository.md).
+Plugins can be downloaded from a repository protected by authentication (HTTP Basic, Bearer token or custom header). The scenario declares, in its `authentication` section, which URL prefix each credential applies to, and the secrets are read from `QDT_AUTH_<ID>_*` environment variables. A netrc file also works for HTTP Basic. The job has no option for it: see [How to download plugins from a private repository](../guides/howto_plugins_private_repository.md).

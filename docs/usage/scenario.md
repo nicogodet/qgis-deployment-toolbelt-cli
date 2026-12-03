@@ -6,11 +6,19 @@ This is the main way to use QDT. You write your deployment scenario by describin
 
 In concrete terms, a scenario is a [YAML file](https://fr.wikipedia.org/wiki/YAML) whose extension (`.yaml` or `.yml`) can be suffixed with `.qdt` so as to be more easily distinguished by the tool in the midst of potential other YAML files. Example: `scenario.qdt.yml`. The syntax is largely inspired by DevOPS oriented tools like Ansible or CI/CD platforms (GitHub Actions, GitLab CI in particular).
 
-A scenario has 3 sections:
+A scenario has 3 main sections, plus an optional fourth one:
 
 - `metadata`: to describe the scenario (title, description, etc.). It also accepts an optional `qdt_min_version` key to state the minimum QDT version required to run the scenario (following simple [SemVer](https://semver.org/)). If the running QDT is older than this, the scenario is considered invalid and won't run.
 - `settings`: to set execution parameters to be applied to QDT, in the form of keys/values
 - `steps`: the steps that the deployment scenario will successively take. Each step can call for a "job".
+- `authentication` (optional): the URL prefixes which require credentials to download plugins, and how to send them (`basic`, `bearer` or `header`). Secrets are never written in the scenario but in `QDT_AUTH_<ID>_*` environment variables. Set `qdt_min_version` when using it. See [How to download plugins from a private repository](../guides/howto_plugins_private_repository.md).
+
+```yaml
+authentication:
+  - id: plugins-intranet
+    url: https://plugins.example.org/qgis/
+    type: bearer
+```
 
 By default, QDT looks for a file named `scenario.qdt.yml` in the current directory.  
 If it is not found, it will expect subcommands to run.

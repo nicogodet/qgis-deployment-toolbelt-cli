@@ -21,6 +21,7 @@ Some others parameters can be set using environment variables.
 
 | Variable name | Description | Default value |
 | :------------------ | :----------------------: | :----------------: |
+| `QDT_AUTH_<ID>_*` | Credentials and, optionally, declaration of an authentication entry for private plugin repositories: `_USERNAME`, `_PASSWORD`, `_TOKEN` (secrets, environment only), `_URL`, `_TYPE`, `_HEADER`, `_ALLOW_INSECURE`. See [How to download plugins from a private repository](../guides/howto_plugins_private_repository.md). | Not set: no authentication entry. |
 | `QDT_DELETION_POLICY` | Define how QDT behaves when it comes to remove existing files on the end-user disk. Valid values: `trash_only`, `trash_or_delete`,  `force_delete`. See [details below](#deletion-policy). | `trash_or_delete` |
 | `QDT_LOCAL_WORK_DIR` | Local folder where QDT download remote resources (profiles, plugins, etc.) | `~/.cache/qgis-deployment-toolbelt/default/` |
 | `QDT_LOGS_DIR` | Folder where QDT writes the log files, which are automatically rotated. | `~/.cache/qgis-deployment-toolbelt/logs/` |
