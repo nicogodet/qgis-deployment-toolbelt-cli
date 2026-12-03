@@ -44,6 +44,9 @@ DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
 FORBIDDEN_HEADERS: frozenset[str] = frozenset({"authorization", "host", "cookie"})
 HEADER_NAME_PATTERN = re.compile(r"[A-Za-z0-9-]+")
 ENV_URL_PATTERN = re.compile(r"^QDT_AUTH_(?P<id>.+)_URL$")
+ENV_AUTH_VARIABLE_PATTERN = re.compile(
+    r"^(?P<prefix>QDT_AUTH_.+)_(?:URL|TYPE|HEADER|ALLOW_INSECURE|USERNAME|PASSWORD|TOKEN)$"
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +62,40 @@ _registry_lock = threading.Lock()
 def _normalize_host(host: str | None) -> str:
     """Lowercase a host and strip the IPv6 brackets."""
     return (host or "").lower().strip("[]")
+
+
+def _env_prefix(entry_id: str) -> str:
+    """Prefix of the environment variables of an entry identifier."""
+    return "QDT_AUTH_" + re.sub(r"[^A-Za-z0-9]", "_", entry_id).upper()
+
+
+def machine_auth_prefixes(environ: Mapping[str, str]) -> frozenset[str]:
+    """Environment prefixes of the entries declared by QDT_AUTH_<ID>_URL variables.
+
+    Args:
+        environ (Mapping[str, str]): variables to read
+
+    Returns:
+        frozenset[str]: prefixes, e.g. {"QDT_AUTH_PLUGINS"}
+    """
+    return frozenset(
+        _env_prefix(match.group("id"))
+        for name in environ
+        if (match := ENV_URL_PATTERN.match(name))
+    )
+
+
+def auth_setting_prefix(name: str) -> str | None:
+    """Entry prefix of a QDT_AUTH_<ID>_<SUFFIX> variable name, whatever its case.
+
+    Args:
+        name (str): variable name
+
+    Returns:
+        str | None: prefix, e.g. "QDT_AUTH_PLUGINS", None for another variable
+    """
+    match = ENV_AUTH_VARIABLE_PATTERN.match(name.upper())
+    return match.group("prefix") if match else None
 
 
 def _is_safe_path(path: str) -> bool:
@@ -178,7 +215,7 @@ class AuthEntry(BaseModel):
     @property
     def env_prefix(self) -> str:
         """Prefix of the environment variables holding the secret."""
-        return "QDT_AUTH_" + re.sub(r"[^A-Za-z0-9]", "_", self.id).upper()
+        return _env_prefix(self.id)
 
     @property
     def _prefix_path(self) -> str:
@@ -495,26 +532,45 @@ def get_auth_registry() -> AuthRegistry:
 
 def configure_auth_registry(
     scenario_entries: Iterable[AuthEntry] = (),
+    protected_prefixes: Iterable[str] | None = None,
 ) -> AuthRegistry:
     """Rebuild the registry from the environment and the scenario entries.
 
-    On the same environment prefix, the scenario entry wins.
+    On the same environment prefix, an entry declared on the computer wins over the
+    scenario entry, which wins over an entry declared by the scenario settings.
 
     Args:
         scenario_entries (Iterable[AuthEntry], optional): entries of the scenario.
+        protected_prefixes (Iterable[str] | None, optional): prefixes of the entries
+            declared on the computer, read before the scenario settings were applied.
+            Defaults to None: every entry of the environment is protected.
 
     Returns:
         AuthRegistry: the new registry
     """
     global _registry
-    scenario = list(scenario_entries)
+    environment = entries_from_environment(os.environ)
+    protected = (
+        {entry.env_prefix for entry in environment}
+        if protected_prefixes is None
+        else set(protected_prefixes)
+    )
+    scenario: list[AuthEntry] = []
+    for entry in scenario_entries:
+        if entry.env_prefix in protected:
+            logger.warning(
+                f"Authentication entry '{entry.id}' of the scenario ignored: an entry "
+                "with the same identifier is declared on the computer."
+            )
+            continue
+        scenario.append(entry)
     scenario_prefixes = {entry.env_prefix for entry in scenario}
     merged: list[AuthEntry] = []
-    for entry in entries_from_environment(os.environ):
+    for entry in environment:
         if entry.env_prefix in scenario_prefixes:
             logger.warning(
-                f"Authentication entry '{entry.id}' from the environment is replaced "
-                "by the entry of the scenario with the same identifier."
+                f"Authentication entry '{entry.id}' from the scenario settings is "
+                "replaced by the entry of the scenario with the same identifier."
             )
             continue
         merged.append(entry)

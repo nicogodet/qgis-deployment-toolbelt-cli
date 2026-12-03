@@ -27,9 +27,11 @@ from qgis_deployment_toolbelt.utils.http_auth import (
     AuthRegistry,
     HeaderAuth,
     QdtAuth,
+    auth_setting_prefix,
     configure_auth_registry,
     entries_from_environment,
     get_auth_registry,
+    machine_auth_prefixes,
     parse_auth_entries,
 )
 from qgis_deployment_toolbelt.utils.redaction import redact_text
@@ -280,13 +282,74 @@ def test_parse_auth_entries_reports_errors():
     assert parse_auth_entries(None) == ([], [])
 
 
-def test_configure_registry_scenario_wins(monkeypatch):
+def test_configure_registry_environment_wins(monkeypatch, caplog):
     monkeypatch.setenv("QDT_AUTH_A_URL", "https://env.tld/")
     registry = configure_auth_registry(
         [AuthEntry(id="a", url="https://scenario.tld/", type="basic")]
     )
-    assert [e.url for e in registry.entries] == ["https://scenario.tld/"]
+    assert [e.url for e in registry.entries] == ["https://env.tld/"]
     assert get_auth_registry() is registry
+    assert "'a'" in caplog.text
+    assert "scenario.tld" not in caplog.text
+    assert "env.tld" not in caplog.text
+
+
+def test_configure_registry_environment_wins_whatever_the_id_case(monkeypatch):
+    monkeypatch.setenv("QDT_AUTH_MY_REPO_URL", "https://env.tld/")
+    registry = configure_auth_registry(
+        [AuthEntry(id="My-Repo", url="https://scenario.tld/", type="basic")]
+    )
+    assert [e.url for e in registry.entries] == ["https://env.tld/"]
+
+
+def test_configure_registry_scenario_wins_over_its_settings(monkeypatch):
+    # QDT_AUTH_A_URL set by the settings of the scenario, not by the computer
+    monkeypatch.setenv("QDT_AUTH_A_URL", "https://settings.tld/")
+    registry = configure_auth_registry(
+        [AuthEntry(id="a", url="https://scenario.tld/", type="basic")],
+        protected_prefixes=frozenset(),
+    )
+    assert [e.url for e in registry.entries] == ["https://scenario.tld/"]
+
+
+def test_configure_registry_protected_id_with_invalid_machine_entry(monkeypatch):
+    monkeypatch.setenv("QDT_AUTH_A_URL", "ftp://broken/")
+    registry = configure_auth_registry(
+        [AuthEntry(id="a", url="https://scenario.tld/", type="basic")],
+        protected_prefixes=frozenset({"QDT_AUTH_A"}),
+    )
+    assert registry.entries == ()
+
+
+def test_configure_registry_scenario_only_entry(monkeypatch):
+    monkeypatch.setenv("QDT_AUTH_A_URL", "https://env.tld/")
+    registry = configure_auth_registry(
+        [AuthEntry(id="b", url="https://scenario.tld/", type="basic")]
+    )
+    assert {e.id for e in registry.entries} == {"a", "b"}
+
+
+def test_machine_auth_prefixes():
+    assert machine_auth_prefixes(
+        {"QDT_AUTH_X_URL": "u", "QDT_AUTH_MY-REPO_URL": "u", "QDT_AUTH_Y_TYPE": "t"}
+    ) == frozenset({"QDT_AUTH_X", "QDT_AUTH_MY_REPO"})
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("QDT_AUTH_X_URL", "QDT_AUTH_X"),
+        ("QDT_AUTH_X_ALLOW_INSECURE", "QDT_AUTH_X"),
+        ("qdt_auth_x_type", "QDT_AUTH_X"),
+        ("QDT_AUTH_X_Y_HEADER", "QDT_AUTH_X_Y"),
+        ("QDT_AUTH_X_USERNAME", "QDT_AUTH_X"),
+        ("QDT_AUTH_X_OTHER", None),
+        ("QDT_PROFILES_URL", None),
+        ("QDT_AUTH__URL", None),
+    ],
+)
+def test_auth_setting_prefix(name, expected):
+    assert auth_setting_prefix(name) == expected
 
 
 @pytest.mark.parametrize(

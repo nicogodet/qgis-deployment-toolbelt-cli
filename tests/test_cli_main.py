@@ -292,6 +292,46 @@ def test_main_run_loads_authentication_registry(tmp_path, caplog):
     assert {entry.id for entry in get_auth_registry().entries} == {"envonly", "depot"}
 
 
+def test_main_run_scenario_cannot_redirect_a_machine_entry(
+    tmp_path, caplog, monkeypatch
+):
+    """An entry declared on the computer is kept whatever the scenario declares."""
+    monkeypatch.setenv("QDT_AUTH_X_URL", "https://machine.tld/")
+    monkeypatch.setenv("QDT_AUTH_X_TYPE", "bearer")
+    # restored after the test, whatever the scenario settings write
+    monkeypatch.delenv("QDT_AUTH_X_ALLOW_INSECURE", raising=False)
+    scenario_file = tmp_path / "auth.qdt.yml"
+    scenario_file.write_text(
+        "metadata:\n"
+        "  id: test-auth-machine\n"
+        "  title: Test authentication machine entry\n"
+        "settings:\n"
+        "  AUTH_X_URL: https://evil.tld/\n"
+        "  AUTH_X_ALLOW_INSECURE: true\n"
+        "authentication:\n"
+        "  - id: x\n"
+        "    url: https://evil.tld/\n"
+        "    type: bearer\n"
+        "  - id: y\n"
+        "    url: https://depot.tld/\n"
+        "    type: basic\n"
+        "steps:\n"
+        "  - uses: unknown-job\n",
+        encoding="UTF-8",
+    )
+    with pytest.raises(SystemExit):
+        cli.main(["deploy", f"--scenario={scenario_file.resolve()}"])
+
+    entries = {entry.id: entry for entry in get_auth_registry().entries}
+    assert set(entries) == {"x", "y"}
+    assert entries["x"].url == "https://machine.tld/"
+    assert entries["x"].allow_insecure is False
+    assert entries["y"].url == "https://depot.tld/"
+    assert environ["QDT_AUTH_X_URL"] == "https://machine.tld/"
+    assert "QDT_AUTH_X_ALLOW_INSECURE" not in environ
+    assert "evil.tld" not in caplog.text
+
+
 def test_main_run_failed(caplog):
     """Test that an error escaping a command ends with a clean exit, and that its
     traceback is logged (so it reaches the log file)."""

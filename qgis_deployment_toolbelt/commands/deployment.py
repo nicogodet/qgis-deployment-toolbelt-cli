@@ -28,7 +28,11 @@ from qgis_deployment_toolbelt.scenarios import ScenarioReader
 from qgis_deployment_toolbelt.utils.bouncer import exit_cli_error, exit_cli_success
 from qgis_deployment_toolbelt.utils.check_path import check_path
 from qgis_deployment_toolbelt.utils.file_downloader import download_remote_file_to_local
-from qgis_deployment_toolbelt.utils.http_auth import configure_auth_registry
+from qgis_deployment_toolbelt.utils.http_auth import (
+    auth_setting_prefix,
+    configure_auth_registry,
+    machine_auth_prefixes,
+)
 from qgis_deployment_toolbelt.utils.redaction import REDACTED
 from qgis_deployment_toolbelt.utils.str2bool import str2bool
 from qgis_deployment_toolbelt.utils.url_helpers import filename_from_url
@@ -48,16 +52,76 @@ SENSITIVE_SETTING_NAME_PARTS = ("TOKEN", "PASSWORD", "SECRET", "KEY")
 # ################################
 
 
-def _configure_authentication(scenario: ScenarioReader) -> None:
+def _configure_authentication(
+    scenario: ScenarioReader, machine_prefixes: frozenset[str]
+) -> None:
     """Load the authentication entries of the scenario into the registry, logging
     their identifiers only (an URL may hold credentials, a secret never is logged).
     """
-    entries = configure_auth_registry(scenario.auth_entries).entries
+    entries = configure_auth_registry(
+        scenario.auth_entries, protected_prefixes=machine_prefixes
+    ).entries
     if entries:
         logger.info(
             f"Authentication entries: {len(entries)} "
             f"({', '.join(entry.id for entry in entries)})."
         )
+
+
+def _is_machine_auth_setting(name: str, machine_prefixes: frozenset[str]) -> bool:
+    """Tell if a setting would overwrite or complete an authentication variable of
+    the computer: the scenario must not redirect a secret pinned by the computer."""
+    upper_name = name.upper()
+    if not upper_name.startswith("QDT_AUTH_"):
+        return False
+    return (
+        name in environ
+        or upper_name in environ
+        or auth_setting_prefix(upper_name) in machine_prefixes
+    )
+
+
+def _apply_scenario_settings(
+    settings: object, machine_prefixes: frozenset[str]
+) -> None:
+    """Set the settings of the scenario as QDT_ environment variables, except the
+    authentication variables of the computer."""
+    if isinstance(settings, dict):
+        for envvar_name, envvar_value in settings.items():
+            if envvar_value is not None:
+                logger.debug(
+                    f"Setting environment variable QDT_{envvar_name} = "
+                    f"{_loggable_setting_value(envvar_name, envvar_value)}."
+                )
+                if isinstance(envvar_name, str) and envvar_name.startswith("QDT_"):
+                    logger.warning(
+                        "Do not prefix environment variable name with 'QDT_' in "
+                        "scenario settings, it's automatically done during scenario "
+                        f"processing. Prefix has been removed from {envvar_name}. "
+                        "Please, edit your scenario to not see this warning anymore."
+                    )
+                    envvar_name = envvar_name.removeprefix("QDT_")
+
+                prefixed_envvar_name = f"QDT_{envvar_name}"
+
+                if _is_machine_auth_setting(prefixed_envvar_name, machine_prefixes):
+                    logger.warning(
+                        f"Setting {prefixed_envvar_name} ignored: a scenario cannot "
+                        "change an authentication variable of the computer."
+                    )
+                    continue
+
+                if prefixed_envvar_name in environ:
+                    logger.warning(
+                        f"Environment variable {prefixed_envvar_name} already set. "
+                        "Overwriting it with new value."
+                    )
+
+                environ[prefixed_envvar_name] = str(envvar_value)
+            else:
+                logger.debug(f"Ignored None value: {envvar_name}.")
+    else:
+        logger.debug("No settings defined in the scenario.")
 
 
 def _loggable_setting_value(name: str, value: object) -> str:
@@ -184,39 +248,14 @@ def run(args: argparse.Namespace):
     if scenario_summary := scenario.summary:
         logger.info(f"Running scenario: {scenario_summary}")
 
+    # entries declared on the computer, before the settings can add any
+    machine_prefixes = machine_auth_prefixes(environ)
+
     # Set environment vars for the scenario
-    if isinstance(scenario.settings, dict):
-        for envvar_name, envvar_value in scenario.settings.items():
-            if envvar_value is not None:
-                logger.debug(
-                    f"Setting environment variable QDT_{envvar_name} = "
-                    f"{_loggable_setting_value(envvar_name, envvar_value)}."
-                )
-                if isinstance(envvar_name, str) and envvar_name.startswith("QDT_"):
-                    logger.warning(
-                        "Do not prefix environment variable name with 'QDT_' in "
-                        "scenario settings, it's automatically done during scenario "
-                        f"processing. Prefix has been removed from {envvar_name}. "
-                        "Please, edit your scenario to not see this warning anymore."
-                    )
-                    envvar_name = envvar_name.removeprefix("QDT_")
-
-                prefixed_envvar_name = f"QDT_{envvar_name}"
-
-                if prefixed_envvar_name in environ:
-                    logger.warning(
-                        f"Environment variable {prefixed_envvar_name} already set. "
-                        "Overwriting it with new value."
-                    )
-
-                environ[prefixed_envvar_name] = str(envvar_value)
-            else:
-                logger.debug(f"Ignored None value: {envvar_name}.")
-    else:
-        logger.debug("No settings defined in the scenario.")
+    _apply_scenario_settings(scenario.settings, machine_prefixes)
 
     # settings may declare AUTH_<ID>_URL entries: load the registry once they are set
-    _configure_authentication(scenario)
+    _configure_authentication(scenario, machine_prefixes)
 
     qdt_local_working_folder = get_qdt_working_directory(
         specific_value=(scenario.settings or {}).get("LOCAL_QDT_WORKDIR"),

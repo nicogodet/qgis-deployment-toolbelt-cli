@@ -121,7 +121,9 @@ export QDT_AUTH_PLUGINS_PASSWORD=<password>
 qdt --scenario https://scenarios.example.org/private/scenario.qdt.yml
 ```
 
-An entry of the scenario replaces an entry declared in the environment when both give the same `<ID>` once normalised as above: the scenario entry `plugins-intranet` replaces the one declared by `QDT_AUTH_PLUGINS_INTRANET_URL`. QDT logs a warning.
+An entry declared on the computer (a `QDT_AUTH_<ID>_URL` variable set before QDT runs) wins over an entry of the scenario with the same `<ID>` once normalised as above: with `QDT_AUTH_PLUGINS_INTRANET_URL` set on the computer, the scenario entry `plugins-intranet` is ignored, with a warning. The `settings` of the scenario cannot change such an entry either: a setting which would overwrite an existing `QDT_AUTH_*` variable, or set any `AUTH_<ID>_*` variable of an entry declared on the computer, is skipped with a warning.
+
+Between the `authentication` section and the `settings` of the same scenario, the `authentication` entry wins.
 
 ### Which URLs an entry applies to
 
@@ -159,6 +161,7 @@ An entry is sent to every URL under its prefix. Two layouts for a repository hol
 
 - A declared entry only sends its secret over HTTPS, except to `localhost`, `127.0.0.1` and `::1`, or with `allow_insecure: true` on the entry. This rule does not apply to netrc nor to the credentials embedded in a URL.
 - Secrets are set in the environment of the computer, never in the scenario or the profile.
+- For an entry declared by the scenario, the scenario decides where the `QDT_AUTH_<ID>_*` secrets of that identifier are sent. Only run trusted scenarios, fetched over HTTPS. To pin a secret to a host whatever the scenario says, declare the entry on the computer with `QDT_AUTH_<ID>_URL`.
 - Use read-only tokens with the minimal scope (`read_api`, a read-only deploy token...), dedicated to QDT.
 - QDT masks the secrets in its logs: URL passwords and sensitive query parameters whatever their length, and the secrets of the entries by value. A secret shorter than 8 characters is not masked by value: use tokens of 8 characters or more.
 - The `QDT_AUTH_*` variables are no longer available in the [rules](../reference/qdt_profile.md#rules) of the profiles (they were before: a rule using one must be changed).
