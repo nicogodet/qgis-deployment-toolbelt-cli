@@ -17,6 +17,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+# 3rd party
+import pytest
+
 # project
 from qgis_deployment_toolbelt.profiles.rules_context import QdtRulesContext
 
@@ -81,6 +84,16 @@ def test_to_json_redacts_env_but_not_to_dict(monkeypatch):
         QdtRulesContext().to_dict()["env"]["QDT_PROXY_HTTP"]
         == "http://u:p4ss@proxy:3128"
     )
+
+
+@pytest.mark.parametrize("only_prefixed_variables", [True, False])
+def test_context_env_hides_auth_variables(monkeypatch, only_prefixed_variables):
+    monkeypatch.setenv("QDT_AUTH_X_TOKEN", "tok-12345")
+    monkeypatch.setenv("QDT_FOO", "bar")
+    context = QdtRulesContext(only_prefixed_variables=only_prefixed_variables)
+    env = context.to_dict()["env"]
+    assert env["QDT_FOO"] == "bar"
+    assert "QDT_AUTH_X_TOKEN" not in env
 
 
 # ############################################################################

@@ -28,6 +28,7 @@ from qgis_deployment_toolbelt.scenarios import ScenarioReader
 from qgis_deployment_toolbelt.utils.bouncer import exit_cli_error, exit_cli_success
 from qgis_deployment_toolbelt.utils.check_path import check_path
 from qgis_deployment_toolbelt.utils.file_downloader import download_remote_file_to_local
+from qgis_deployment_toolbelt.utils.http_auth import configure_auth_registry
 from qgis_deployment_toolbelt.utils.redaction import REDACTED
 from qgis_deployment_toolbelt.utils.str2bool import str2bool
 from qgis_deployment_toolbelt.utils.url_helpers import filename_from_url
@@ -45,6 +46,18 @@ SENSITIVE_SETTING_NAME_PARTS = ("TOKEN", "PASSWORD", "SECRET", "KEY")
 # ############################################################################
 # ########## FUNCTIONS ###########
 # ################################
+
+
+def _configure_authentication(scenario: ScenarioReader) -> None:
+    """Load the authentication entries of the scenario into the registry, logging
+    their identifiers only (an URL may hold credentials, a secret never is logged).
+    """
+    entries = configure_auth_registry(scenario.auth_entries).entries
+    if entries:
+        logger.info(
+            f"Authentication entries: {len(entries)} "
+            f"({', '.join(entry.id for entry in entries)})."
+        )
 
 
 def _loggable_setting_value(name: str, value: object) -> str:
@@ -201,6 +214,9 @@ def run(args: argparse.Namespace):
                 logger.debug(f"Ignored None value: {envvar_name}.")
     else:
         logger.debug("No settings defined in the scenario.")
+
+    # settings may declare AUTH_<ID>_URL entries: load the registry once they are set
+    _configure_authentication(scenario)
 
     qdt_local_working_folder = get_qdt_working_directory(
         specific_value=(scenario.settings or {}).get("LOCAL_QDT_WORKDIR"),

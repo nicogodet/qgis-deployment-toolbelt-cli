@@ -15,15 +15,30 @@
 # ##################################
 
 # Standard library
+import logging
 import unittest
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+# 3rd party
+import pytest
+
 # module target
 from qgis_deployment_toolbelt.__about__ import __version_clean__
 from qgis_deployment_toolbelt.exceptions import InvalidScenarioError
 from qgis_deployment_toolbelt.scenarios.scenario_reader import ScenarioReader
+
+
+# #############################################################################
+# ########## Globals ###############
+# ##################################
+
+_AUTH_BASE = (
+    b"metadata:\n  id: test\n  title: Test\n"
+    b"settings:\n"
+    b"steps:\n  - uses: qprofiles-synchronizer\n"
+)
 
 
 # #############################################################################
@@ -250,6 +265,76 @@ class TestScenarioReader(unittest.TestCase):
         self.assertFalse(valid)
         self.assertEqual(len(report), 1)
 
+    def test_authentication_section_valid(self):
+        """A well-formed authentication section is valid and exposes its entries."""
+        reader = ScenarioReader(
+            in_yaml=BytesIO(
+                _AUTH_BASE
+                + b"authentication:\n"
+                + b"  - id: depot\n"
+                + b"    url: https://sig.exemple.fr/p/\n"
+                + b"    type: basic\n"
+            )
+        )
+        self.assertEqual(reader.validate_scenario(), (True, []))
+        self.assertEqual([entry.id for entry in reader.auth_entries], ["depot"])
+
+    def test_authentication_section_invalid(self):
+        """Invalid entries and a malformed section make the scenario invalid, without
+        any entry URL in the report."""
+        reader = ScenarioReader(
+            in_yaml=BytesIO(
+                _AUTH_BASE
+                + b"authentication:\n"
+                + b"  - id: depot\n"
+                + b"    url: http://sig.exemple.fr/\n"
+                + b"    type: basic\n"
+            )
+        )
+        valid, report = reader.validate_scenario()
+        self.assertFalse(valid)
+        self.assertIn("depot", "\n".join(report))
+        self.assertNotIn("sig.exemple.fr", "\n".join(report))
+        self.assertEqual(reader.auth_entries, [])
+
+        reader = ScenarioReader(in_yaml=BytesIO(_AUTH_BASE + b"authentication: oops\n"))
+        valid, report = reader.validate_scenario()
+        self.assertFalse(valid)
+        self.assertEqual(len(report), 1)
+        self.assertEqual(reader.auth_entries, [])
+
+    def test_authentication_absent(self):
+        """Without authentication section, there is no entry and the scenario is valid."""
+        reader = ScenarioReader(in_yaml=BytesIO(_AUTH_BASE))
+        self.assertIsNone(reader.authentication)
+        self.assertEqual(reader.auth_entries, [])
+        self.assertEqual(reader.validate_scenario(), (True, []))
+
+    def test_settings_refuse_secrets(self):
+        """Secrets are refused in settings, with or without the QDT_ prefix."""
+        for settings in (
+            b"  AUTH_DEPOT_TOKEN: abc\n",
+            b"  QDT_AUTH_DEPOT_PASSWORD: abc\n",
+        ):
+            reader = ScenarioReader(
+                in_yaml=BytesIO(
+                    _AUTH_BASE.replace(b"settings:\n", b"settings:\n" + settings)
+                )
+            )
+            valid, report = reader.validate_scenario()
+            self.assertFalse(valid, settings)
+            self.assertIn("holds a secret", "\n".join(report))
+
+        reader = ScenarioReader(
+            in_yaml=BytesIO(
+                _AUTH_BASE.replace(
+                    b"settings:\n",
+                    b"settings:\n  AUTH_DEPOT_URL: https://x/\n  AUTH_DEPOT_USERNAME: bob\n",
+                )
+            )
+        )
+        self.assertEqual(reader.validate_scenario(), (True, []))
+
     def test_validate_sections_types(self):
         """Settings and steps sections are type-checked, a null settings section
         being handled as no settings and at least one step being required."""
@@ -272,3 +357,17 @@ class TestScenarioReader(unittest.TestCase):
             valid, report = reader.validate_scenario()
             self.assertIs(valid, expected_validity, sections)
             self.assertEqual(len(report), 0 if expected_validity else 1, report)
+
+
+@pytest.mark.parametrize("with_min_version", [True, False])
+def test_authentication_warns_without_min_version(caplog, with_min_version):
+    base = _AUTH_BASE
+    if with_min_version:
+        base = base.replace(
+            b"title: Test\n", b"title: Test\n  qdt_min_version: 0.1.0\n"
+        )
+    reader = ScenarioReader(in_yaml=BytesIO(base + b"authentication: []\n"))
+    with caplog.at_level(logging.WARNING):
+        valid, _ = reader.validate_scenario()
+    assert valid
+    assert ("qdt_min_version" in caplog.text) is not with_min_version

@@ -22,6 +22,7 @@ import pytest
 # project
 from qgis_deployment_toolbelt import __about__, cli
 from qgis_deployment_toolbelt.profiles.qdt_profile import QdtProfile
+from qgis_deployment_toolbelt.utils.http_auth import get_auth_registry
 
 
 # #############################################################################
@@ -253,6 +254,30 @@ def test_main_run_unexising_jobs(capsys):
 
     _, err = capsys.readouterr()
     assert err == ""
+
+
+def test_main_run_loads_authentication_registry(tmp_path):
+    """Entries of the scenario and of its settings reach the registry before jobs."""
+    scenario_file = tmp_path / "auth.qdt.yml"
+    scenario_file.write_text(
+        "metadata:\n"
+        "  id: test-auth\n"
+        "  title: Test authentication\n"
+        "settings:\n"
+        "  AUTH_ENVONLY_URL: https://env.tld/\n"
+        "  AUTH_ENVONLY_TYPE: bearer\n"
+        "authentication:\n"
+        "  - id: depot\n"
+        "    url: https://depot.tld/\n"
+        "    type: basic\n"
+        "steps:\n"
+        "  - uses: unknown-job\n",
+        encoding="UTF-8",
+    )
+    with pytest.raises(SystemExit):
+        cli.main(["deploy", f"--scenario={scenario_file.resolve()}"])
+
+    assert {entry.id for entry in get_auth_registry().entries} == {"envonly", "depot"}
 
 
 def test_main_run_failed(caplog):

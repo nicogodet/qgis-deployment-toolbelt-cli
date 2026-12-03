@@ -33,6 +33,7 @@ referencing = pytest.importorskip("referencing")
 
 SCHEMAS_FOLDER = Path("docs/schemas")
 PROFILE_SCHEMA_FILE = SCHEMAS_FOLDER / "profile/qgis_profile.json"
+SCENARIO_SCHEMA_FILE = SCHEMAS_FOLDER / "scenario/qdt_scenario.json"
 SCHEMA_FILES = sorted(SCHEMAS_FOLDER.rglob("*.json"))
 
 GOOD_PROFILES = sorted(
@@ -72,6 +73,17 @@ def build_registry() -> "referencing.Registry":
 def profile_validator() -> "jsonschema.protocols.Validator":
     """Validator of profile.json files, with local resolution of references."""
     schema = load_json(PROFILE_SCHEMA_FILE)
+    validator_class = jsonschema.validators.validator_for(schema)
+    return validator_class(
+        schema,
+        registry=build_registry(),
+        format_checker=validator_class.FORMAT_CHECKER,
+    )
+
+
+def scenario_validator() -> "jsonschema.protocols.Validator":
+    """Validator of scenario files, with local resolution of references."""
+    schema = load_json(SCENARIO_SCHEMA_FILE)
     validator_class = jsonschema.validators.validator_for(schema)
     return validator_class(
         schema,
@@ -240,3 +252,74 @@ def test_rules_schema_matches_rule_engine():
 
     engine = rule_engine.RuleEngine(rules=[rule])
     assert engine.evaluate({"a": 1, "b": ["x"]})
+
+
+@pytest.mark.parametrize(
+    ("scenario_part", "is_valid"),
+    [
+        (
+            {
+                "authentication": [
+                    {
+                        "id": "depot",
+                        "url": "https://sig.example.org/p/",
+                        "type": "basic",
+                    }
+                ]
+            },
+            True,
+        ),
+        (
+            {
+                "authentication": [
+                    {
+                        "id": "depot",
+                        "url": "https://sig.example.org/p/",
+                        "type": "header",
+                        "header": "X-Api-Key",
+                    }
+                ]
+            },
+            True,
+        ),
+        ({"settings": {"AUTH_X_URL": "https://x/"}}, True),
+        # header type without header
+        (
+            {
+                "authentication": [
+                    {"id": "depot", "url": "https://sig.example.org/", "type": "header"}
+                ]
+            },
+            False,
+        ),
+        # header on a type which does not use it
+        (
+            {
+                "authentication": [
+                    {
+                        "id": "depot",
+                        "url": "https://sig.example.org/",
+                        "type": "basic",
+                        "header": "X-Api-Key",
+                    }
+                ]
+            },
+            False,
+        ),
+        # not an http(s) url
+        (
+            {"authentication": [{"id": "depot", "url": "ftp://x/", "type": "basic"}]},
+            False,
+        ),
+        ({"settings": {"AUTH_X_TOKEN": "a"}}, False),
+        ({"settings": {"QDT_AUTH_X_PASSWORD": "a"}}, False),
+    ],
+)
+def test_scenario_authentication(scenario_part: dict, is_valid: bool):
+    """The authentication section is checked, and settings hold no secret."""
+    scenario = {
+        "metadata": {"id": "x", "title": "x"},
+        "steps": [{"name": "sync", "uses": "qprofiles-synchronizer"}],
+        **scenario_part,
+    }
+    assert scenario_validator().is_valid(scenario) is is_valid

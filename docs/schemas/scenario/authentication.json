@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/qgis-deployment/qgis-deployment-toolbelt-cli/main/docs/schemas/scenario/authentication.json",
+  "title": "QGIS Deployment Toolbelt - Authentication",
+  "description": "Authentication entries, each bound to an URL prefix. Secrets are never stored in the scenario: set them as QDT_AUTH_<ID>_TOKEN or QDT_AUTH_<ID>_PASSWORD environment variables (and QDT_AUTH_<ID>_USERNAME for the basic type).",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "description": "Identifier of the entry, used to name its environment variables.",
+        "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+        "type": "string"
+      },
+      "url": {
+        "description": "URL prefix (scheme, host, port and path) the entry applies to. It must not embed credentials.",
+        "format": "uri",
+        "pattern": "^https?://",
+        "type": "string"
+      },
+      "type": {
+        "description": "How the secret is sent.",
+        "enum": [
+          "basic",
+          "bearer",
+          "header"
+        ],
+        "type": "string"
+      },
+      "header": {
+        "description": "Name of the HTTP header holding the secret. Only for the header type.",
+        "pattern": "^[A-Za-z0-9-]+$",
+        "type": "string"
+      },
+      "allow_insecure": {
+        "default": false,
+        "description": "Allow sending the secret over plain HTTP, outside loopback hosts.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "url",
+      "type"
+    ],
+    "if": {
+      "properties": {
+        "type": {
+          "const": "header"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "then": {
+      "required": [
+        "header"
+      ]
+    },
+    "else": {
+      "not": {
+        "required": [
+          "header"
+        ]
+      }
+    },
+    "additionalProperties": false
+  }
+}

@@ -10,6 +10,9 @@
     "settings": {
       "$ref": "settings.json"
     },
+    "authentication": {
+      "$ref": "authentication.json"
+    },
     "steps": {
       "description": "The steps to perform.",
       "title": "deployment steps",

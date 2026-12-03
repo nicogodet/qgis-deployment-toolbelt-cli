@@ -18,7 +18,7 @@ import platform
 from collections.abc import Mapping
 from datetime import date
 from getpass import getuser
-from os import _Environ, environ
+from os import environ
 from sys import platform as opersys
 from typing import Any
 
@@ -91,27 +91,28 @@ class QdtRulesContext:
         }
 
     @property
-    def _context_env(self) -> dict[str, str] | _Environ[str]:
+    def _context_env(self) -> dict[str, str]:
         """Returns a dictionary containing environment variables that can be used in
             QDT various places: rules...
 
         The environment variables can be filtered based on self.only_prefixed_variables
-        and self.variables_prefix settings.
+        and self.variables_prefix settings. Authentication variables (`QDT_AUTH_`) are
+        always left out: they hold secrets.
 
         Returns:
-            dict[str, str] | _Environ[str]: dict with environment variables to use in
+            dict[str, str]: dict with environment variables to use in
             rules
         """
 
-        if self.only_prefixed_variables:
-            # Filter variables that start with any of the prefixes
-            return {
-                key: value
-                for key, value in environ.items()
-                if any(key.startswith(prefix) for prefix in self.variables_prefix)
-            }
-
-        return environ
+        return {
+            key: value
+            for key, value in environ.items()
+            if not key.startswith("QDT_AUTH_")
+            and (
+                not self.only_prefixed_variables
+                or any(key.startswith(prefix) for prefix in self.variables_prefix)
+            )
+        }
 
     @property
     def _context_environment(self) -> dict:

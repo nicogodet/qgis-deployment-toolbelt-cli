@@ -13,6 +13,7 @@ Author: Julien Moura (https://github.com/guts, Oslandia)
 
 # Standard library
 import logging
+import re
 from io import BufferedIOBase
 from pathlib import Path
 from typing import Any, TextIO
@@ -26,6 +27,7 @@ from qgis_deployment_toolbelt.__about__ import __version_clean__
 from qgis_deployment_toolbelt.constants import SCENARIO_REQUIRED_METADATA_KEYS
 from qgis_deployment_toolbelt.exceptions import InvalidScenarioError
 from qgis_deployment_toolbelt.utils.check_path import check_path
+from qgis_deployment_toolbelt.utils.http_auth import AuthEntry, parse_auth_entries
 
 
 # #############################################################################
@@ -34,6 +36,9 @@ from qgis_deployment_toolbelt.utils.check_path import check_path
 
 # logs
 logger = logging.getLogger(__name__)
+
+# settings which hold a secret, once the QDT_ prefix is removed
+SECRET_SETTING_PATTERN = re.compile(r"^AUTH_.+_(TOKEN|PASSWORD)$")
 
 
 # #############################################################################
@@ -178,6 +183,12 @@ class ScenarioReader:
             )
             valid = False
 
+        secret_errors = self._check_settings_secrets()
+        auth_errors = self._check_authentication()
+        if secret_errors or auth_errors:
+            report.extend([*secret_errors, *auth_errors])
+            valid = False
+
         if "steps" in self.scenario:
             if not isinstance(self.steps, list):
                 report.append(
@@ -224,6 +235,34 @@ class ScenarioReader:
                     valid = False
 
         return valid, report
+
+    def _check_settings_secrets(self) -> list[str]:
+        """List the settings which hold a secret: secrets are set in the environment."""
+        if not isinstance(self.settings, dict):
+            return []
+        return [
+            f"Setting '{name}' holds a secret: secrets must not be stored in a "
+            f"scenario. Set the QDT_{name.removeprefix('QDT_')} environment variable on the computer "
+            "instead."
+            for name in self.settings
+            if isinstance(name, str)
+            and SECRET_SETTING_PATTERN.match(name.removeprefix("QDT_"))
+        ]
+
+    def _check_authentication(self) -> list[str]:
+        """List the errors of the authentication section, and warn if it comes
+        without `qdt_min_version` (an older QDT ignores the section)."""
+        if self.authentication is None:
+            return []
+        if not (
+            isinstance(self.metadata, dict) and self.metadata.get("qdt_min_version")
+        ):
+            logger.warning(
+                "The scenario has an 'authentication' section but no "
+                "'metadata.qdt_min_version': set it, an older QDT version "
+                "ignores this section."
+            )
+        return parse_auth_entries(self.authentication)[1]
 
     def is_qdt_version_compatible(self) -> tuple[bool | None, str | None]:
         """Check if the running QDT version satisfies the scenario's
@@ -307,6 +346,27 @@ class ScenarioReader:
         """
         if isinstance(self.scenario, dict):
             return self.scenario.get("settings")
+
+    @property
+    def authentication(self) -> object:
+        """Get the raw authentication section from scenario.
+
+        Returns:
+            raw value of the section, None if it does not exist: it can be anything
+            as long as the scenario has not been validated
+        """
+        if isinstance(self.scenario, dict):
+            return self.scenario.get("authentication")
+
+    @property
+    def auth_entries(self) -> list[AuthEntry]:
+        """Get the valid authentication entries of the scenario.
+
+        Returns:
+            valid entries only, invalid ones are reported by `validate_scenario`
+        """
+        entries, _ = parse_auth_entries(self.authentication)
+        return entries
 
     @property
     def steps(self) -> list[dict] | None:

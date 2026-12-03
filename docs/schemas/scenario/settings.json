@@ -6,7 +6,23 @@
   "type": "object",
   "propertyNames": {
     "not": {
-      "pattern": "^QDT_"
+      "anyOf": [
+        {
+          "pattern": "^QDT_"
+        },
+        {
+          "pattern": "^AUTH_.+_(TOKEN|PASSWORD)$"
+        }
+      ]
+    }
+  },
+  "patternProperties": {
+    "^AUTH_[A-Z0-9_]+_(URL|TYPE|HEADER|ALLOW_INSECURE|USERNAME)$": {
+      "description": "Declaration of an authentication entry from the settings. Secrets (TOKEN, PASSWORD) are never allowed here: set them as QDT_AUTH_<ID>_TOKEN or QDT_AUTH_<ID>_PASSWORD environment variables.",
+      "type": [
+        "string",
+        "boolean"
+      ]
     }
   },
   "properties": {
